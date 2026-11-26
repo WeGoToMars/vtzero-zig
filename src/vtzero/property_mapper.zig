@@ -54,7 +54,8 @@ pub const PropertyMapper = struct {
 
     pub fn mapKey(self: *PropertyMapper, index: IndexValue) !IndexValue {
         const idx = index.value();
-        var mapped = &self.key_map[idx];
+        if (idx >= self.key_map.len) return error.IndexOutOfRange;
+        const mapped = &self.key_map[idx];
         if (!mapped.valid()) {
             mapped.* = try self.layer_builder.addKeyWithoutDupCheck(self.keys_table[idx]);
         }
@@ -63,7 +64,8 @@ pub const PropertyMapper = struct {
 
     pub fn mapValue(self: *PropertyMapper, index: IndexValue) !IndexValue {
         const idx = index.value();
-        var mapped = &self.value_map[idx];
+        if (idx >= self.value_map.len) return error.IndexOutOfRange;
+        const mapped = &self.value_map[idx];
         if (!mapped.valid()) {
             mapped.* = try self.layer_builder.addValueWithoutDupCheck(self.values_table[idx]);
         }

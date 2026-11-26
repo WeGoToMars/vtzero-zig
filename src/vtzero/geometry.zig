@@ -16,7 +16,7 @@ pub const CommandId = enum(u32) {
 
 /// Pack command id and count into a command integer.
 pub fn commandInteger(id: CommandId, count: u32) u32 {
-    return (@intFromEnum(id) & 0x7) | (count << 3);
+    return (@backingInt(id) & 0x7) | (count << 3);
 }
 
 pub fn commandMoveTo(count: u32) u32 {
@@ -43,7 +43,7 @@ fn det(a: Point, b: Point) i64 {
     return @as(i64, a.x) * @as(i64, b.y) - @as(i64, b.x) * @as(i64, a.y);
 }
 
-/// Stateful geometry decoder
+/// Stateful geometry decoder.
 pub const GeometryDecoder = struct {
     it: pbf.PackedUInt32Iterator,
     cursor: Point = .{},
@@ -74,7 +74,7 @@ pub const GeometryDecoder = struct {
         const raw = maybe_raw.?;
 
         const actual = commandId(raw);
-        if (actual != @intFromEnum(expected)) return error.UnexpectedCommand;
+        if (actual != @backingInt(expected)) return error.UnexpectedCommand;
 
         if (expected == .CLOSE_PATH) {
             // Spec 4.3.3.3: ClosePath must always have count 1.
@@ -106,6 +106,7 @@ pub const GeometryDecoder = struct {
 
     /// Decode a point or multipoint geometry into a handler.
     pub fn decodePoint(self: *GeometryDecoder, handler: anytype) !HandlerResultType(@TypeOf(handler)) {
+        comptime checkHandler(@TypeOf(handler));
         if (!try self.nextCommand(.MOVE_TO)) return error.ExpectedMoveToPoint;
         if (self.count() == 0) return error.ZeroPointCount;
 
@@ -121,6 +122,7 @@ pub const GeometryDecoder = struct {
 
     /// Decode a linestring or multilinestring geometry into a handler.
     pub fn decodeLinestring(self: *GeometryDecoder, handler: anytype) !HandlerResultType(@TypeOf(handler)) {
+        comptime checkHandler(@TypeOf(handler));
         while (try self.nextCommand(.MOVE_TO)) {
             if (self.count() != 1) return error.InvalidLinestringMoveToCount;
             const first = try self.nextPoint();
@@ -141,10 +143,13 @@ pub const GeometryDecoder = struct {
 
     /// Decode a polygon or multipolygon geometry into a handler.
     pub fn decodePolygon(self: *GeometryDecoder, handler: anytype) !HandlerResultType(@TypeOf(handler)) {
+        comptime checkHandler(@TypeOf(handler));
         while (try self.nextCommand(.MOVE_TO)) {
             if (self.count() != 1) return error.InvalidPolygonMoveToCount;
 
-            var sum: i64 = 0;
+            // Twice the signed area. Each `det` fits in i64 for i32 coordinates,
+            // but the sum over a ring can exceed it, so accumulate in i128.
+            var sum: i128 = 0;
             const start = try self.nextPoint();
             var last = start;
 
@@ -245,31 +250,50 @@ fn callMaybe(handler: anytype, comptime name: []const u8, args: anytype) !void {
     }
 }
 
+/// All callbacks a geometry handler may declare. Each one is optional.
+const handler_callbacks = [_][]const u8{
+    "points_begin",     "points_point",     "points_end",
+    "linestring_begin", "linestring_point", "linestring_end",
+    "ring_begin",       "ring_point",       "ring_end",
+};
+
+/// Callbacks are optional, so a misspelled one would be skipped silently.
+/// Reject any public declaration that looks like a callback but isn't one.
+fn checkHandler(comptime T: type) void {
+    const base = baseType(T);
+    if (@typeInfo(base) != .@"struct") return;
+    for (std.meta.declarations(base)) |decl| {
+        const looks_like_callback = std.mem.startsWith(u8, decl, "points_") or
+            std.mem.startsWith(u8, decl, "linestring_") or
+            std.mem.startsWith(u8, decl, "ring_");
+        if (!looks_like_callback) continue;
+        for (handler_callbacks) |known| {
+            if (std.mem.eql(u8, decl, known)) break;
+        } else @compileError("geometry handler " ++ @typeName(base) ++ " declares unknown callback '" ++
+            decl ++ "'; valid callbacks are points_{begin,point,end}, linestring_{begin,point,end} and ring_{begin,point,end}");
+    }
+}
+
 /// Call `ring_end` with either ring classification or signed area/2.
-fn ringEnd(handler: anytype, area2: i64) !void {
+fn ringEnd(handler: anytype, area2: i128) !void {
     const handler_type = baseType(@TypeOf(handler));
     if (!@hasDecl(handler_type, "ring_end")) return;
 
     const fn_info = @typeInfo(@TypeOf(handler_type.ring_end)).@"fn";
-    const arg_type = fn_info.params[1].type orelse void;
-    if (arg_type == RingType) {
-        const value: RingType = if (area2 > 0) .outer else if (area2 < 0) .inner else .invalid;
-        const func = @field(handler_type, "ring_end");
-        const return_type = fn_info.return_type orelse void;
-        if (@typeInfo(return_type) == .error_union) {
-            _ = try @call(.auto, func, .{ handler, value });
-        } else {
-            _ = @call(.auto, func, .{ handler, value });
-        }
-    } else if (arg_type == i64) {
-        const func = @field(handler_type, "ring_end");
-        const return_type = fn_info.return_type orelse void;
-        if (@typeInfo(return_type) == .error_union) {
-            _ = try @call(.auto, func, .{ handler, @divTrunc(area2, 2) });
-        } else {
-            _ = @call(.auto, func, .{ handler, @divTrunc(area2, 2) });
-        }
-    } else {
+    const arg_type = fn_info.param_types[1] orelse void;
+    const func = @field(handler_type, "ring_end");
+    const value = if (arg_type == RingType)
+        @as(RingType, if (area2 > 0) .outer else if (area2 < 0) .inner else .invalid)
+    else if (arg_type == i64)
+        // The area of a ring with i32 coordinates can exceed i64; saturate.
+        @as(i64, @intCast(std.math.clamp(@divTrunc(area2, 2), std.math.minInt(i64), std.math.maxInt(i64))))
+    else
         @compileError("ring_end must accept vtzero.RingType or i64");
+
+    const return_type = fn_info.return_type orelse void;
+    if (@typeInfo(return_type) == .error_union) {
+        _ = try @call(.auto, func, .{ handler, value });
+    } else {
+        _ = @call(.auto, func, .{ handler, value });
     }
 }

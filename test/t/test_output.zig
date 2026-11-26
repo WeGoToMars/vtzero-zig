@@ -32,4 +32,3 @@ test "output point" {
     try std.testing.expectEqualStrings("(0,0)", try vtzero.output.pointToString(&buf, .{}));
     try std.testing.expectEqualStrings("(4,7)", try vtzero.output.pointToString(&buf, .{ .x = 4, .y = 7 }));
 }
-

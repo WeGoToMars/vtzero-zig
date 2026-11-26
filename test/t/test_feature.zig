@@ -106,9 +106,14 @@ test "iterate over some properties of a feature" {
 }
 
 /// Minimal valid feature bytes: `geometry` as empty length-delimited payload.
+/// Smallest valid geometry field: MoveTo(1) to (0, 0). As in vtzero, an
+/// empty geometry field counts as missing.
 const min_feature_geom = [_]u8{
     protobufFieldKeyByte(mvt.Feature.geometry, .length_delimited),
-    0x00, // length = 0
+    0x03, // length
+    0x09,
+    0x00,
+    0x00,
 };
 
 test "[pzero] skip() skips the right amount of bytes" {
@@ -153,7 +158,7 @@ test "[pzero] skip() skips the right amount of bytes" {
 }
 
 test "[pzero] exceptional cases: check that next() throws on unknown field type" {
-    var buf = [_]u8{0} ** 32;
+    var buf: [32]u8 = @splat(0);
     var w = pbf.SliceWriter{ .buf = &buf, .pos = 0 };
     // Start with a valid fixed32 field (wire type 5)
     try pbf.appendVarint(&w, pbf.fieldKey(feature_unknown_field_tag, .fixed32));
@@ -168,7 +173,7 @@ test "[pzero] exceptional cases: check that next() throws on unknown field type"
 }
 
 test "[pzero] exceptional cases: check that skip() throws on short buffer" {
-    var buf = [_]u8{0} ** 32;
+    var buf: [32]u8 = @splat(0);
     var w = pbf.SliceWriter{ .buf = &buf, .pos = 0 };
     try pbf.appendVarint(&w, pbf.fieldKey(feature_unknown_field_tag, .fixed64));
     try w.appendSlice(&[_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 });
@@ -181,7 +186,7 @@ test "[pzero] exceptional cases: check that skip() throws on short buffer" {
 }
 
 test "[pzero] exceptional cases: check that varint decoder throws on overflow" {
-    var buf = [_]u8{0} ** 32;
+    var buf: [32]u8 = @splat(0);
     var w = pbf.SliceWriter{ .buf = &buf, .pos = 0 };
     try pbf.appendVarint(&w, pbf.fieldKey(feature_unknown_field_tag, .varint));
     // 10 varint continuation bytes without a terminator

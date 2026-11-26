@@ -1,6 +1,4 @@
-//! Mapbox Vector Tile (MVT) protobuf schema constants.
-//!
-//! This module centralizes the numeric protobuf field tags used throughout the codebase.
+//! Protobuf field tags of the Mapbox Vector Tile schema.
 
 pub const Tile = struct {
     /// `repeated Layer layers = 3;`

@@ -113,3 +113,68 @@ pub fn packInts(buf: []u8, ints: []const u32) []const u8 {
     }
     return buf[0..len];
 }
+
+/// Geometry handler that accepts every callback.
+pub const AnyGeometryHandler = struct {
+    sum: i64 = 0,
+
+    pub fn points_point(self: *AnyGeometryHandler, p: vtzero.Point) void {
+        self.sum +%= p.x +% p.y;
+    }
+
+    pub fn linestring_point(self: *AnyGeometryHandler, p: vtzero.Point) void {
+        self.sum +%= p.x +% p.y;
+    }
+
+    pub fn ring_point(self: *AnyGeometryHandler, p: vtzero.Point) void {
+        self.sum +%= p.x +% p.y;
+    }
+
+    pub fn ring_end(self: *AnyGeometryHandler, area: i64) void {
+        self.sum +%= area;
+    }
+};
+
+fn readValue(v: vtzero.PropertyValue) !void {
+    switch (try v.type()) {
+        .string_value => _ = try v.stringValue(),
+        .float_value => _ = try v.floatValue(),
+        .double_value => _ = try v.doubleValue(),
+        .int_value => _ = try v.intValue(),
+        .uint_value => _ = try v.uintValue(),
+        .sint_value => _ = try v.sintValue(),
+        .bool_value => _ = try v.boolValue(),
+    }
+}
+
+/// Read every part of a tile and copy its features into a new tile. Used on
+/// malformed input, which must give an error, never a crash.
+pub fn decodeAll(allocator: std.mem.Allocator, data: []const u8) !void {
+    var tile = vtzero.VectorTile.init(data);
+    _ = try tile.countLayers();
+    var builder = vtzero.TileBuilder.init(allocator);
+    defer builder.deinit();
+
+    while (try tile.nextLayer()) |layer0| {
+        var layer = layer0;
+        // Lookups without tables scan the layer; try the last entries.
+        if (layer.keyTableSize() > 0) _ = try layer.key(@intCast(layer.keyTableSize() - 1));
+        if (layer.valueTableSize() > 0) try readValue(try layer.value(@intCast(layer.valueTableSize() - 1)));
+        _ = try layer.getFeatureById(1);
+
+        try layer.loadTables(allocator);
+        defer layer.freeTables(allocator);
+        for (0..layer.valueTableSize()) |i| try readValue(try layer.value(@intCast(i)));
+        var lb = try builder.createLayerFromExisting(layer);
+        while (try layer.nextFeature()) |f0| {
+            var f = f0;
+            while (try f.nextProperty()) |p| try readValue(p.value());
+            var handler = AnyGeometryHandler{};
+            try vtzero.decodeGeometry(f.geometry(), &handler);
+            try lb.addFeature(f);
+        }
+    }
+
+    const out = try builder.serialize(allocator);
+    defer allocator.free(out);
+}

@@ -57,7 +57,7 @@ pub fn addSteps(
     bench_cpp_mod.addCSourceFiles(.{
         .root = b.path("benchmark/cpp"),
         .files = &.{"bench_parse_mvt.cpp"},
-        .flags = &.{"-std=c++23", "-Wno-system-headers"},
+        .flags = &.{ "-std=c++23", "-Wno-system-headers" },
     });
 
     const bench_cpp_exe = b.addExecutable(.{
@@ -71,7 +71,7 @@ pub fn addSteps(
     bench_cpp_single_mod.addCSourceFiles(.{
         .root = b.path("benchmark/cpp"),
         .files = &.{"bench_parse_single_tile_steps.cpp"},
-        .flags = &.{"-std=c++23", "-Wno-system-headers"},
+        .flags = &.{ "-std=c++23", "-Wno-system-headers" },
     });
 
     const bench_cpp_single_exe = b.addExecutable(.{
@@ -100,7 +100,7 @@ pub fn addSteps(
 
     const run_single_tile_steps = b.addRunArtifact(bench_single_tile_steps);
     run_single_tile_steps.setCwd(b.path(""));
-    if (b.args) |args| run_single_tile_steps.addArgs(args);
+    run_single_tile_steps.addPassthruArgs();
 
     const bench_single_step = b.step("bench-single-tile", "Run single-tile parse sub-step benchmark");
     bench_single_step.dependOn(&install_bench_single_tile_steps.step);
@@ -108,7 +108,7 @@ pub fn addSteps(
 
     const run_single_tile_cpp = b.addRunArtifact(bench_cpp_single_exe);
     run_single_tile_cpp.setCwd(b.path(""));
-    if (b.args) |args| run_single_tile_cpp.addArgs(args);
+    run_single_tile_cpp.addPassthruArgs();
 
     const bench_single_cpp_step = b.step("bench-single-tile-cpp", "Run C++ single-tile parse sub-step benchmark");
     bench_single_cpp_step.dependOn(&install_bench_cpp_single.step);

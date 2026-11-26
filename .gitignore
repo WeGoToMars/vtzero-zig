@@ -3,4 +3,4 @@
 .zig-cache/
 zig-out/
 kcov-out/
-vtzero/
+/vtzero/

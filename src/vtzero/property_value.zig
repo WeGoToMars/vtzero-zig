@@ -53,8 +53,37 @@ pub const PropertyValue = struct {
         return self.getValue(.bool_value);
     }
 
-    /// Decode the last matching occurrence of `expected` from the message.
-    fn getValue(self: PropertyValue, comptime expected: PropertyValueType) !switch (expected) {
+    /// Decode the last occurrence of `expected` from the message. Fields with
+    /// any other tag or wire type are skipped, as in vtzero, so values that
+    /// carry extension fields (spec-allowed tags 8 and up) still decode.
+    fn getValue(self: PropertyValue, comptime expected: PropertyValueType) !ValueType(expected) {
+        const data = self.data orelse return error.InvalidPropertyValue;
+        const tag: u32 = @backingInt(expected);
+        const wire_type = comptime expectedWireType(expected);
+        var reader = pbf.Reader.init(data);
+        var result: ?ValueType(expected) = null;
+
+        while (try reader.next()) |field| {
+            if (field.tag != tag or field.wire_type != wire_type) continue;
+            result = switch (expected) {
+                .string_value => field.data,
+                .float_value => try pbf.decodeFloat(field.data),
+                .double_value => try pbf.decodeDouble(field.data),
+                // Protobuf `int64` stores negative numbers as two's complement.
+                .int_value => @bitCast(try pbf.fieldVarintValue(field)),
+                .uint_value => try pbf.fieldVarintValue(field),
+                .sint_value => pbf.decodeZigZag64(try pbf.fieldVarintValue(field)),
+                .bool_value => (try pbf.fieldVarintValue(field)) != 0,
+            };
+        }
+
+        return result orelse error.WrongPropertyValueType;
+    }
+};
+
+/// Zig type returned for each property value type.
+pub fn ValueType(comptime t: PropertyValueType) type {
+    return switch (t) {
         .string_value => []const u8,
         .float_value => f32,
         .double_value => f64,
@@ -62,48 +91,17 @@ pub const PropertyValue = struct {
         .uint_value => u64,
         .sint_value => i64,
         .bool_value => bool,
-    } {
-        const data = self.data orelse return error.InvalidPropertyValue;
-        var reader = pbf.Reader.init(data);
-        var found = false;
-        var result: switch (expected) {
-            .string_value => []const u8,
-            .float_value => f32,
-            .double_value => f64,
-            .int_value => i64,
-            .uint_value => u64,
-            .sint_value => i64,
-            .bool_value => bool,
-        } = switch (expected) {
-            .string_value => "",
-            .float_value => 0,
-            .double_value => 0,
-            .int_value => 0,
-            .uint_value => 0,
-            .sint_value => 0,
-            .bool_value => false,
-        };
+    };
+}
 
-        while (try reader.next()) |field| {
-            const pv_type = try validPropertyType(field.tag, field.wire_type);
-            if (pv_type == expected) {
-                result = switch (expected) {
-                    .string_value => field.data,
-                    .float_value => try pbf.decodeFloat(field.data),
-                    .double_value => try pbf.decodeDouble(field.data),
-                    .int_value => std.math.cast(i64, try pbf.fieldVarintValue(field)) orelse return error.IntegerOverflow,
-                    .uint_value => try pbf.fieldVarintValue(field),
-                    .sint_value => pbf.decodeZigZag64(try pbf.fieldVarintValue(field)),
-                    .bool_value => (try pbf.fieldVarintValue(field)) != 0,
-                };
-                found = true;
-            }
-        }
-
-        if (!found) return error.WrongPropertyValueType;
-        return result;
-    }
-};
+fn expectedWireType(comptime t: PropertyValueType) pbf.WireType {
+    return switch (t) {
+        .string_value => .length_delimited,
+        .float_value => .fixed32,
+        .double_value => .fixed64,
+        .int_value, .uint_value, .sint_value, .bool_value => .varint,
+    };
+}
 
 /// Validate that a value field tag/wire-type pair is legal.
 fn validPropertyType(tag: u32, wire_type: pbf.WireType) !PropertyValueType {

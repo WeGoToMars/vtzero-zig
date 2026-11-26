@@ -5,9 +5,10 @@ const feature_mod = @import("feature.zig");
 const mvt = @import("mvt_schema.zig");
 
 pub const Feature = feature_mod.Feature;
+pub const LayerTables = feature_mod.LayerTables;
 pub const PropertyValue = property_value_mod.PropertyValue;
 
-/// Layer view with lazy feature iteration and key/value table access helpers.
+/// View of a layer message, with lazy feature iteration.
 pub const Layer = struct {
     data: ?[]const u8 = null,
     version_value: u32 = 1,
@@ -17,6 +18,11 @@ pub const Layer = struct {
     feature_reader: pbf.Reader = .{ .data = &.{} },
     key_table_size_value: usize = 0,
     value_table_size_value: usize = 0,
+    /// Offsets of the first `keys` and `values` fields, where table scans start.
+    keys_offset: usize = 0,
+    values_offset: usize = 0,
+    /// Key and value tables, if loaded with `loadTables`.
+    tables: ?*const LayerTables = null,
 
     /// Parse and validate a layer message.
     pub fn init(data: []const u8) !Layer {
@@ -26,7 +32,8 @@ pub const Layer = struct {
         };
 
         var reader = pbf.Reader.init(data);
-        while (try reader.next()) |field| {
+        var field_start: usize = 0;
+        while (try reader.next()) |field| : (field_start = reader.pos) {
             switch (field.tag) {
                 mvt.Layer.version => {
                     if (field.wire_type != .varint) return error.InvalidLayerField;
@@ -42,17 +49,19 @@ pub const Layer = struct {
                 },
                 mvt.Layer.keys => {
                     if (field.wire_type != .length_delimited) return error.InvalidLayerField;
+                    if (result.key_table_size_value == 0) result.keys_offset = field_start;
                     result.key_table_size_value += 1;
                 },
                 mvt.Layer.values => {
                     if (field.wire_type != .length_delimited) return error.InvalidLayerField;
+                    if (result.value_table_size_value == 0) result.values_offset = field_start;
                     result.value_table_size_value += 1;
                 },
                 mvt.Layer.extent => {
                     if (field.wire_type != .varint) return error.InvalidLayerField;
                     result.extent_value = std.math.cast(u32, try pbf.fieldVarintValue(field)) orelse return error.IntegerOverflow;
                 },
-                // Keep strict vtzero behavior for layer-level unknown fields.
+                // Like vtzero, reject unknown layer fields.
                 else => return error.UnknownLayerField,
             }
         }
@@ -98,59 +107,81 @@ pub const Layer = struct {
 
     /// Materialize the key table into caller-owned memory.
     pub fn collectKeyTable(self: Layer, allocator: std.mem.Allocator) ![][]const u8 {
-        var keys = try allocator.alloc([]const u8, self.key_table_size_value);
+        const data = self.data orelse return error.InvalidLayer;
+        const keys = try allocator.alloc([]const u8, self.key_table_size_value);
         errdefer allocator.free(keys);
 
-        var reader = pbf.Reader.init(self.data orelse return error.InvalidLayer);
-        var index: usize = 0;
-        while (try reader.skipToTag(mvt.Layer.keys, .length_delimited)) |data| {
-            keys[index] = data;
-            index += 1;
-        }
+        var reader = pbf.Reader{ .data = data, .pos = self.keys_offset };
+        for (keys) |*k| k.* = (try reader.skipToTag(mvt.Layer.keys, .length_delimited)).?;
         return keys;
     }
 
     /// Materialize the value table into caller-owned memory.
     pub fn collectValueTable(self: Layer, allocator: std.mem.Allocator) ![]PropertyValue {
-        var values = try allocator.alloc(PropertyValue, self.value_table_size_value);
+        const data = self.data orelse return error.InvalidLayer;
+        const values = try allocator.alloc(PropertyValue, self.value_table_size_value);
         errdefer allocator.free(values);
 
-        var reader = pbf.Reader.init(self.data orelse return error.InvalidLayer);
-        var index: usize = 0;
-        while (try reader.skipToTag(mvt.Layer.values, .length_delimited)) |data| {
-            values[index] = PropertyValue.init(data);
-            index += 1;
-        }
+        var reader = pbf.Reader{ .data = data, .pos = self.values_offset };
+        for (values) |*v| v.* = .init((try reader.skipToTag(mvt.Layer.values, .length_delimited)).?);
         return values;
     }
 
-    /// Lookup one key by table index.
-    pub fn key(self: Layer, index: u32) ![]const u8 {
-        var reader = pbf.Reader.init(self.data orelse return error.InvalidLayer);
-        var current: u32 = 0;
-        while (try reader.skipToTag(mvt.Layer.keys, .length_delimited)) |data| {
-            if (current == index) return data;
-            current += 1;
-        }
-        return error.IndexOutOfRange;
+    /// Build the key and value tables, making `key`, `value` and the
+    /// properties of features returned afterwards constant-time lookups.
+    /// Free them with `freeTables`, using the same allocator, when neither
+    /// the layer nor its features are used anymore.
+    pub fn loadTables(self: *Layer, allocator: std.mem.Allocator) !void {
+        if (self.tables != null) return;
+        // Features hold a pointer to the tables, which keeps them small.
+        const tables = try allocator.create(LayerTables);
+        errdefer allocator.destroy(tables);
+        const keys = try self.collectKeyTable(allocator);
+        errdefer allocator.free(keys);
+        tables.* = .{ .keys = keys, .values = try self.collectValueTable(allocator) };
+        self.tables = tables;
     }
 
-    /// Lookup one value by table index.
+    pub fn freeTables(self: *Layer, allocator: std.mem.Allocator) void {
+        const tables = self.tables orelse return;
+        allocator.free(tables.keys);
+        allocator.free(tables.values);
+        allocator.destroy(tables);
+        self.tables = null;
+    }
+
+    /// Look up a key by table index.
+    pub fn key(self: Layer, index: u32) ![]const u8 {
+        const data = self.data orelse return error.InvalidLayer;
+        if (index >= self.key_table_size_value) return error.IndexOutOfRange;
+        if (self.tables) |tables| return tables.keys[index];
+        return feature_mod.tableEntry(data, self.keys_offset, mvt.Layer.keys, index);
+    }
+
+    /// Look up a value by table index.
     pub fn value(self: Layer, index: u32) !PropertyValue {
-        var reader = pbf.Reader.init(self.data orelse return error.InvalidLayer);
-        var current: u32 = 0;
-        while (try reader.skipToTag(mvt.Layer.values, .length_delimited)) |data| {
-            if (current == index) return PropertyValue.init(data);
-            current += 1;
-        }
-        return error.IndexOutOfRange;
+        const data = self.data orelse return error.InvalidLayer;
+        if (index >= self.value_table_size_value) return error.IndexOutOfRange;
+        if (self.tables) |tables| return tables.values[index];
+        return .init(try feature_mod.tableEntry(data, self.values_offset, mvt.Layer.values, index));
+    }
+
+    fn makeFeature(self: *const Layer, data: []const u8, feature_data: []const u8) !Feature {
+        return Feature.initInLayer(.{
+            .data = data,
+            .key_table_size = self.key_table_size_value,
+            .value_table_size = self.value_table_size_value,
+            .keys_offset = self.keys_offset,
+            .values_offset = self.values_offset,
+            .tables = self.tables,
+        }, feature_data);
     }
 
     /// Iterate features in source order.
     pub fn nextFeature(self: *Layer) !?Feature {
         const data = self.data orelse return error.InvalidLayer;
         if (try self.feature_reader.skipToTag(mvt.Layer.features, .length_delimited)) |feature_data| {
-            return try Feature.init(data, self.key_table_size_value, self.value_table_size_value, feature_data);
+            return try self.makeFeature(data, feature_data);
         }
         return null;
     }
@@ -159,15 +190,16 @@ pub const Layer = struct {
         self.feature_reader = pbf.Reader.init(self.data orelse &.{});
     }
 
-    /// Find a feature by id (linear scan).
+    /// Find a feature by id (linear scan). Like vtzero, the first `id` field
+    /// of each feature is compared, wherever it is in the feature.
     pub fn getFeatureById(self: *const Layer, id: u64) !?Feature {
         const data = self.data orelse return error.InvalidLayer;
         var reader = pbf.Reader.init(data);
         while (try reader.skipToTag(mvt.Layer.features, .length_delimited)) |feature_data| {
             var feature_reader = pbf.Reader.init(feature_data);
-            if (try feature_reader.next()) |feature_field| {
-                if (feature_field.tag == mvt.Feature.id and feature_field.wire_type == .varint and try pbf.fieldVarintValue(feature_field) == id) {
-                    return try Feature.init(data, self.key_table_size_value, self.value_table_size_value, feature_data);
+            if (try feature_reader.skipToTag(mvt.Feature.id, .varint)) |_| {
+                if (try pbf.decodeVarintAt(feature_data, &feature_reader.pos) == id) {
+                    return try self.makeFeature(data, feature_data);
                 }
             }
         }

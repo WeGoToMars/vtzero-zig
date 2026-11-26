@@ -37,44 +37,44 @@ fn testPointBuilder(with_id: bool, with_prop: bool) !void {
     // SECTION("add point using coordinates / property using key/value")
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         if (with_id) try fbuilder.setId(17);
-        try fbuilder.addPoint(allocator, .{ .x = 10, .y = 20 });
+        try fbuilder.addPoint(.{ .x = 10, .y = 20 });
         if (with_prop) {
             var epv = try vtzero.EncodedPropertyValue.fromString(allocator, "bar");
             defer epv.deinit();
-            try fbuilder.addProperty(allocator, "foo", epv);
+            try fbuilder.addProperty("foo", epv);
         }
-        try fbuilder.commit(allocator);
+        try fbuilder.commit();
     }
 
     // SECTION("add point using vtzero::point / property using key/value")
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         if (with_id) try fbuilder.setId(17);
-        try fbuilder.addPoint(allocator, .{ .x = 10, .y = 20 });
+        try fbuilder.addPoint(.{ .x = 10, .y = 20 });
         if (with_prop) {
             var epv = try vtzero.EncodedPropertyValue.fromUInt(allocator, 22);
             defer epv.deinit();
-            try fbuilder.addProperty(allocator, "foo", epv);
+            try fbuilder.addProperty("foo", epv);
         }
-        try fbuilder.commit(allocator);
+        try fbuilder.commit();
     }
 
     // SECTION("add point using mypoint / property using property")
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         if (with_id) try fbuilder.setId(17);
-        try fbuilder.addPoint(allocator, .{ .x = 10, .y = 20 });
+        try fbuilder.addPoint(.{ .x = 10, .y = 20 });
         if (with_prop) {
             var epv = try vtzero.EncodedPropertyValue.fromDouble(allocator, 3.5);
             defer epv.deinit();
             const p = vtzero.Property{ .key_data = "foo", .value_data = vtzero.PropertyValue.init(epv.data()) };
-            try fbuilder.addPropertyObject(allocator, p);
+            try fbuilder.addPropertyObject(p);
         }
-        try fbuilder.commit(allocator);
+        try fbuilder.commit();
     }
 
     const data = try tbuilder.serialize(allocator);
@@ -106,20 +106,20 @@ fn testMultipointBuilder(with_id: bool, with_prop: bool) !void {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
     if (with_id) try fbuilder.setId(17);
-    try fbuilder.addPoints(allocator, 3);
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
-    try fbuilder.setPoint(allocator, .{ .x = 20, .y = 30 });
-    try fbuilder.setPoint(allocator, .{ .x = 30, .y = 40 });
+    try fbuilder.addPoints(3);
+    try fbuilder.setPoint(.{ .x = 10, .y = 20 });
+    try fbuilder.setPoint(.{ .x = 20, .y = 30 });
+    try fbuilder.setPoint(.{ .x = 30, .y = 40 });
 
     if (with_prop) {
         var epv = try vtzero.EncodedPropertyValue.fromString(allocator, "bar");
         defer epv.deinit();
-        try fbuilder.addProperty(allocator, "foo", epv);
+        try fbuilder.addProperty("foo", epv);
     }
-    try fbuilder.commit(allocator);
+    try fbuilder.commit();
 
     const data = try tbuilder.serialize(allocator);
     defer allocator.free(data);
@@ -162,12 +162,12 @@ test "Calling add_points() with bad values throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
     // SECTION("0")
-    try std.testing.expectError(error.InvalidGeometryCount, fbuilder.addPoints(allocator, 0));
+    try std.testing.expectError(error.InvalidGeometryCount, fbuilder.addPoints(0));
     // SECTION("2^29")
-    try std.testing.expectError(error.InvalidGeometryCount, fbuilder.addPoints(allocator, @as(u32, 1) << 29));
+    try std.testing.expectError(error.InvalidGeometryCount, fbuilder.addPoints(@as(u32, 1) << 29));
 }
 
 test "Multipoint builder without id/without properties" {
@@ -192,15 +192,15 @@ test "Calling add_point() and then other geometry functions throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
-    try fbuilder.addPoint(allocator, .{ .x = 10, .y = 20 });
+    defer fbuilder.deinit();
+    try fbuilder.addPoint(.{ .x = 10, .y = 20 });
 
     // SECTION("add_point()")
-    try std.testing.expectError(error.InvalidBuilderState, fbuilder.addPoint(allocator, .{ .x = 10, .y = 20 }));
+    try std.testing.expectError(error.InvalidBuilderState, fbuilder.addPoint(.{ .x = 10, .y = 20 }));
     // SECTION("add_points()")
-    try std.testing.expectError(error.InvalidBuilderState, fbuilder.addPoints(allocator, 2));
+    try std.testing.expectError(error.InvalidBuilderState, fbuilder.addPoints(2));
     // SECTION("set_point()")
-    try std.testing.expectError(error.InvalidBuilderState, fbuilder.setPoint(allocator, .{ .x = 10, .y = 10 }));
+    try std.testing.expectError(error.InvalidBuilderState, fbuilder.setPoint(.{ .x = 10, .y = 10 }));
 }
 
 test "Calling point_feature_builder::set_point() throws assert" {
@@ -209,8 +209,8 @@ test "Calling point_feature_builder::set_point() throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
-    try std.testing.expectError(error.InvalidBuilderState, fbuilder.setPoint(allocator, .{ .x = 10, .y = 10 }));
+    defer fbuilder.deinit();
+    try std.testing.expectError(error.InvalidBuilderState, fbuilder.setPoint(.{ .x = 10, .y = 10 }));
 }
 
 test "Calling add_points() and then other geometry functions throws assert" {
@@ -219,13 +219,13 @@ test "Calling add_points() and then other geometry functions throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
-    try fbuilder.addPoints(allocator, 2);
+    defer fbuilder.deinit();
+    try fbuilder.addPoints(2);
 
     // SECTION("add_point()")
-    try std.testing.expectError(error.InvalidBuilderState, fbuilder.addPoint(allocator, .{ .x = 10, .y = 20 }));
+    try std.testing.expectError(error.InvalidBuilderState, fbuilder.addPoint(.{ .x = 10, .y = 20 }));
     // SECTION("add_points()")
-    try std.testing.expectError(error.InvalidBuilderState, fbuilder.addPoints(allocator, 2));
+    try std.testing.expectError(error.InvalidBuilderState, fbuilder.addPoints(2));
 }
 
 test "Calling point_feature_builder::set_point() too often throws assert" {
@@ -234,12 +234,12 @@ test "Calling point_feature_builder::set_point() too often throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
-    try fbuilder.addPoints(allocator, 2);
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
-    try fbuilder.setPoint(allocator, .{ .x = 20, .y = 20 });
-    try std.testing.expectError(error.InvalidBuilderState, fbuilder.setPoint(allocator, .{ .x = 30, .y = 20 }));
+    try fbuilder.addPoints(2);
+    try fbuilder.setPoint(.{ .x = 10, .y = 20 });
+    try fbuilder.setPoint(.{ .x = 20, .y = 20 });
+    try std.testing.expectError(error.InvalidBuilderState, fbuilder.setPoint(.{ .x = 30, .y = 20 }));
 }
 
 test "Add points from container" {
@@ -255,9 +255,9 @@ test "Add points from container" {
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
-        try fbuilder.addPointsFromContainer(allocator, &points);
-        try fbuilder.commit(allocator);
+        defer fbuilder.deinit();
+        try fbuilder.addPointsFromContainer(&points);
+        try fbuilder.commit();
     }
 
     const data = try tbuilder.serialize(allocator);
@@ -280,12 +280,11 @@ test "Add points from iterator with wrong count throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
-    try fbuilder.addPoints(allocator, 3);
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
-    try fbuilder.setPoint(allocator, .{ .x = 20, .y = 30 });
+    try fbuilder.addPoints(3);
+    try fbuilder.setPoint(.{ .x = 10, .y = 20 });
+    try fbuilder.setPoint(.{ .x = 20, .y = 30 });
     // missing 3rd point
-    try std.testing.expectError(error.IncompleteGeometry, fbuilder.commit(allocator));
+    try std.testing.expectError(error.IncompleteGeometry, fbuilder.commit());
 }
-

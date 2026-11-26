@@ -43,14 +43,14 @@ pub fn formatTime(allocator: std.mem.Allocator, ns: i96) ![]u8 {
     }
 }
 
-pub fn main() void {
-    mainInner() catch |err| {
+pub fn main(init: std.process.Init.Minimal) void {
+    mainInner(init) catch |err| {
         std.debug.print("test runner error: {t}\n", .{err});
         std.process.exit(1);
     };
 }
 
-fn mainInner() !void {
+fn mainInner(init: std.process.Init.Minimal) !void {
     var stdout_w = Io.File.stdout().writerStreaming(runner_threaded_io, &.{});
 
     var passed: usize = 0;
@@ -63,11 +63,18 @@ fn mainInner() !void {
     try stdout_w.interface.print("-------------------------------------------\n", .{});
 
     for (builtin.test_functions) |test_fn| {
-        testing.allocator_instance = .{};
-        testing.io_instance = .init(testing.allocator, .{});
+        testing.allocator_instance = .init(std.heap.page_allocator, .{
+            .canary = 0xc3a701ba,
+            .check_write_after_free = true,
+        });
+        testing.io_instance = .init(testing.allocator, .{
+            .argv0 = .init(init.args),
+            .environ = init.environ,
+        });
+        testing.environ = init.environ;
         defer {
             testing.io_instance.deinit();
-            if (testing.allocator_instance.deinit() == .leak) leaks += 1;
+            if (testing.allocator_instance.deinit() != 0) leaks += 1;
         }
 
         const t0 = Io.Clock.Timestamp.now(runner_threaded_io, .boot);

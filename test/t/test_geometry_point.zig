@@ -42,7 +42,7 @@ test "Calling decode_point() with a polygon geometry fails" {
 
 test "Calling decode_point() with something other than MoveTo command" {
     var buf: [16]u8 = undefined;
-    const bytes = testlib.packInts(&buf, &.{ vtzero.commandLineTo(3) });
+    const bytes = testlib.packInts(&buf, &.{vtzero.commandLineTo(3)});
     const geometry = vtzero.Geometry{ .data = bytes, .geom_type = .POINT };
     var handler = testlib.DummyPointHandler{};
     try std.testing.expectError(error.UnexpectedCommand, vtzero.decodePointGeometry(geometry, &handler));
@@ -50,7 +50,7 @@ test "Calling decode_point() with something other than MoveTo command" {
 
 test "Calling decode_point() with a count of 0" {
     var buf: [16]u8 = undefined;
-    const bytes = testlib.packInts(&buf, &.{ vtzero.commandMoveTo(0) });
+    const bytes = testlib.packInts(&buf, &.{vtzero.commandMoveTo(0)});
     const geometry = vtzero.Geometry{ .data = bytes, .geom_type = .POINT };
     var handler = testlib.DummyPointHandler{};
     try std.testing.expectError(error.ZeroPointCount, vtzero.decodePointGeometry(geometry, &handler));
@@ -63,4 +63,3 @@ test "Calling decode_point() with more data then expected" {
     var handler = testlib.DummyPointHandler{};
     try std.testing.expectError(error.AdditionalPointData, vtzero.decodePointGeometry(geometry, &handler));
 }
-

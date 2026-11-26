@@ -5,275 +5,279 @@ const pbf = @import("detail/pbf.zig");
 const types = @import("types.zig");
 const mvt = @import("mvt_schema.zig");
 
-const ByteList = std.array_list.Managed(u8);
-
 const IndexValue = types.IndexValue;
 
+/// Below this many entries, duplicate checks scan the table; from then on
+/// they use a hash index (same threshold as vtzero).
 const max_entries_flat: u32 = 20;
-const IndexMap = std.StringHashMap(IndexValue);
 
-fn findInKeyTable(table: []const u8, text: []const u8) !?IndexValue {
-    var reader = pbf.Reader.init(table);
-    var i: u32 = 0;
-    while (try reader.next()) |field| {
-        if (field.tag == mvt.Layer.keys and field.wire_type == .length_delimited) {
-            if (std.mem.eql(u8, field.data, text)) return IndexValue.init(i);
-            i += 1;
-        }
-    }
-    return null;
-}
+/// One serialized key or value table, with a lazily built hash index for
+/// duplicate detection. The index stores offsets into `data`, so it copies
+/// no entries and survives reallocation.
+pub const Table = struct {
+    /// Layer field tag of the entries (`keys` or `values`).
+    tag: u32,
+    /// Encoded entries, each a complete length-delimited layer field.
+    data: std.ArrayList(u8) = .empty,
+    count: u32 = 0,
+    index: Index = .empty,
+    indexed: bool = false,
 
-fn findInValueTable(table: []const u8, encoded: []const u8) !?IndexValue {
-    var reader = pbf.Reader.init(table);
-    var i: u32 = 0;
-    while (try reader.next()) |field| {
-        if (field.tag == mvt.Layer.values and field.wire_type == .length_delimited) {
-            if (std.mem.eql(u8, field.data, encoded)) return IndexValue.init(i);
-            i += 1;
+    /// Location of one entry's payload inside `data`.
+    const Span = struct { start: usize, len: usize };
+
+    const Index = std.HashMapUnmanaged(Span, u32, SpanContext, std.hash_map.default_max_load_percentage);
+
+    const SpanContext = struct {
+        data: []const u8,
+
+        pub fn hash(ctx: SpanContext, s: Span) u64 {
+            return std.hash.Wyhash.hash(0, ctx.data[s.start..][0..s.len]);
         }
+
+        pub fn eql(ctx: SpanContext, a: Span, b: Span) bool {
+            return std.mem.eql(u8, ctx.data[a.start..][0..a.len], ctx.data[b.start..][0..b.len]);
+        }
+    };
+
+    /// Lets the index be searched with plain bytes.
+    const BytesContext = struct {
+        data: []const u8,
+
+        pub fn hash(_: BytesContext, key: []const u8) u64 {
+            return std.hash.Wyhash.hash(0, key);
+        }
+
+        pub fn eql(ctx: BytesContext, key: []const u8, s: Span) bool {
+            return std.mem.eql(u8, key, ctx.data[s.start..][0..s.len]);
+        }
+    };
+
+    fn deinit(self: *Table, allocator: std.mem.Allocator) void {
+        self.data.deinit(allocator);
+        self.index.deinit(allocator);
     }
-    return null;
-}
+
+    fn spanContext(self: *const Table) SpanContext {
+        return .{ .data = self.data.items };
+    }
+
+    /// Append `bytes` as a new entry without checking for duplicates.
+    /// Either the entry is added completely or the table is left unchanged.
+    fn append(self: *Table, allocator: std.mem.Allocator, bytes: []const u8) !IndexValue {
+        // maxInt(u32) is the "invalid" sentinel of IndexValue.
+        if (self.count == std.math.maxInt(u32)) return error.TooManyTableEntries;
+
+        const key = pbf.fieldKey(self.tag, .length_delimited);
+        const header_len = pbf.varintSerializedLen(key) + pbf.varintSerializedLen(bytes.len);
+        if (self.indexed) try self.index.ensureUnusedCapacityContext(allocator, 1, self.spanContext());
+        try self.data.ensureUnusedCapacity(allocator, header_len + bytes.len);
+
+        var header: [2 * pbf.max_varint_len]u8 = undefined;
+        var n = pbf.writeVarint(&header, key);
+        n += pbf.writeVarint(header[n..], bytes.len);
+        self.data.appendSliceAssumeCapacity(header[0..n]);
+        const span: Span = .{ .start = self.data.items.len, .len = bytes.len };
+        self.data.appendSliceAssumeCapacity(bytes);
+
+        const index = self.count;
+        self.count += 1;
+        if (self.indexed) {
+            // Keep the first index if this is a duplicate.
+            const gop = self.index.getOrPutAssumeCapacityContext(span, self.spanContext());
+            if (!gop.found_existing) gop.value_ptr.* = index;
+        }
+        return .init(index);
+    }
+
+    /// Append `bytes` unless an equal entry exists; return the entry's index.
+    fn add(self: *Table, allocator: std.mem.Allocator, bytes: []const u8) !IndexValue {
+        if (!self.indexed) {
+            if (self.count < max_entries_flat) {
+                if (try self.scan(bytes)) |index| return index;
+                return self.append(allocator, bytes);
+            }
+            try self.buildIndex(allocator);
+        }
+        if (self.index.getAdapted(bytes, BytesContext{ .data = self.data.items })) |index| return .init(index);
+        return self.append(allocator, bytes);
+    }
+
+    fn scan(self: *const Table, bytes: []const u8) !?IndexValue {
+        var reader = pbf.Reader.init(self.data.items);
+        var i: u32 = 0;
+        while (try reader.skipToTag(self.tag, .length_delimited)) |payload| : (i += 1) {
+            if (std.mem.eql(u8, payload, bytes)) return .init(i);
+        }
+        return null;
+    }
+
+    fn buildIndex(self: *Table, allocator: std.mem.Allocator) !void {
+        try self.index.ensureTotalCapacityContext(allocator, self.count, self.spanContext());
+        var reader = pbf.Reader.init(self.data.items);
+        var i: u32 = 0;
+        while (try reader.skipToTag(self.tag, .length_delimited)) |payload| : (i += 1) {
+            const span: Span = .{ .start = payload.ptr - self.data.items.ptr, .len = payload.len };
+            const gop = self.index.getOrPutAssumeCapacityContext(span, self.spanContext());
+            if (!gop.found_existing) gop.value_ptr.* = i;
+        }
+        self.indexed = true;
+    }
+};
+
+/// Encoded geometry of a feature being committed.
+pub const GeometryPayload = union(enum) {
+    /// Already-encoded packed geometry bytes.
+    encoded: []const u8,
+    /// Command and parameter integers that still need to be packed.
+    commands: []const u32,
+
+    fn encodedLen(self: GeometryPayload) usize {
+        return switch (self) {
+            .encoded => |bytes| bytes.len,
+            .commands => |ints| pbf.packedUInt32SerializedLen(ints),
+        };
+    }
+};
 
 /// Internal layer state matching C++ `vtzero::detail::layer_builder_impl`.
 pub const LayerBuilderImpl = struct {
     allocator: std.mem.Allocator,
-    /// Vector tile layer `version` field (exposed like C++ `feature_builder_base::version`).
-    layer_version: u32,
-    /// Main layer message buffer: version, name, extent, then repeated `features` (tag 2).
-    data: std.ArrayListUnmanaged(u8) = .empty,
-    /// Serialized key table chunks (repeated field `keys`, tag 3), as appended by proto.
-    keys_data: std.ArrayListUnmanaged(u8) = .empty,
-    /// Serialized value table chunks (repeated field `values`, tag 4).
-    values_data: std.ArrayListUnmanaged(u8) = .empty,
-    num_keys: u32 = 0,
-    num_values: u32 = 0,
-    num_features: u32 = 0,
-
-    /// Lazy hash indexes for fast duplicate detection.
-    /// Mirrors C++ vtzero behavior: below `max_entries_flat` we do a flat scan; once we exceed
-    /// that threshold we build these maps on-demand from the already-encoded tables.
-    keys_index: ?IndexMap = null,
-    values_index: ?IndexMap = null,
-    /// Stable storage for hash map keys.
-    /// We must not store slices pointing into `keys_data`/`values_data` because those buffers can
-    /// reallocate as the layer grows. The arenas own the bytes for all interned key/value strings.
-    keys_index_arena: std.heap.ArenaAllocator = undefined,
-    values_index_arena: std.heap.ArenaAllocator = undefined,
+    /// Layer message so far: version, name, extent, then repeated `features`.
+    data: std.ArrayList(u8) = .empty,
+    keys: Table = .{ .tag = mvt.Layer.keys },
+    values: Table = .{ .tag = mvt.Layer.values },
+    num_features: usize = 0,
+    /// Reused buffer for encoding string values before they are looked up.
+    scratch: std.ArrayList(u8) = .empty,
 
     pub fn init(allocator: std.mem.Allocator, name: []const u8, version: u32, extent: u32) !*LayerBuilderImpl {
         const layer = try allocator.create(LayerBuilderImpl);
-        layer.* = .{
-            .allocator = allocator,
-            .layer_version = version,
-            .keys_index_arena = std.heap.ArenaAllocator.init(allocator),
-            .values_index_arena = std.heap.ArenaAllocator.init(allocator),
-        };
-        errdefer {
-            layer.data.deinit(allocator);
-            allocator.destroy(layer);
-        }
-        try pbf.appendVarintFieldUnmanaged(allocator, &layer.data, mvt.Layer.version, version);
-        try pbf.appendLengthDelimitedFieldUnmanaged(allocator, &layer.data, mvt.Layer.name, name);
-        try pbf.appendVarintFieldUnmanaged(allocator, &layer.data, mvt.Layer.extent, extent);
+        errdefer allocator.destroy(layer);
+        layer.* = .{ .allocator = allocator };
+        errdefer layer.data.deinit(allocator);
+
+        const w = layer.writer();
+        try pbf.appendVarintField(w, mvt.Layer.version, version);
+        try pbf.appendLengthDelimitedField(w, mvt.Layer.name, name);
+        try pbf.appendVarintField(w, mvt.Layer.extent, extent);
         return layer;
     }
 
-    fn ensureKeysIndexPopulated(self: *LayerBuilderImpl) !*IndexMap {
-        if (self.keys_index == null) self.keys_index = IndexMap.init(self.allocator);
-        const map = &self.keys_index.?;
-        if (map.count() != 0) return map;
-
-        // Populate index lazily from the already-encoded key table.
-        // This matches the C++ approach: build the hash map only once the table is large enough
-        // that flat scanning becomes more expensive than hashing.
-        var reader = pbf.Reader.init(self.keys_data.items);
-        var i: u32 = 0;
-        while (try reader.next()) |field| {
-            if (field.tag == mvt.Layer.keys and field.wire_type == .length_delimited) {
-                const owned = try self.keys_index_arena.allocator().dupe(u8, field.data);
-                try map.put(owned, IndexValue.init(i));
-                i += 1;
-            }
-        }
-        return map;
-    }
-
-    fn ensureValuesIndexPopulated(self: *LayerBuilderImpl) !*IndexMap {
-        if (self.values_index == null) self.values_index = IndexMap.init(self.allocator);
-        const map = &self.values_index.?;
-        if (map.count() != 0) return map;
-
-        // Populate index lazily from the already-encoded value table.
-        var reader = pbf.Reader.init(self.values_data.items);
-        var i: u32 = 0;
-        while (try reader.next()) |field| {
-            if (field.tag == mvt.Layer.values and field.wire_type == .length_delimited) {
-                const owned = try self.values_index_arena.allocator().dupe(u8, field.data);
-                try map.put(owned, IndexValue.init(i));
-                i += 1;
-            }
-        }
-        return map;
-    }
-
-    /// Import the key/value tables from an existing layer message.
-    /// This preserves table order and indexes, enabling fast feature/tag copying.
-    pub fn importTablesFromLayerData(self: *LayerBuilderImpl, layer_data: []const u8) !void {
-        var reader = pbf.Reader.init(layer_data);
-        while (try reader.next()) |field| {
-            if (field.wire_type != .length_delimited) continue;
-            switch (field.tag) {
-                mvt.Layer.keys => {
-                    try pbf.appendLengthDelimitedFieldUnmanaged(self.allocator, &self.keys_data, mvt.Layer.keys, field.data);
-                    self.num_keys += 1;
-                },
-                mvt.Layer.values => {
-                    try pbf.appendLengthDelimitedFieldUnmanaged(self.allocator, &self.values_data, mvt.Layer.values, field.data);
-                    self.num_values += 1;
-                },
-                else => {},
-            }
-        }
-    }
-
     pub fn deinit(self: *LayerBuilderImpl) void {
-        if (self.keys_index) |*m| m.deinit();
-        if (self.values_index) |*m| m.deinit();
-        self.keys_index_arena.deinit();
-        self.values_index_arena.deinit();
+        self.keys.deinit(self.allocator);
+        self.values.deinit(self.allocator);
+        self.scratch.deinit(self.allocator);
         self.data.deinit(self.allocator);
-        self.keys_data.deinit(self.allocator);
-        self.values_data.deinit(self.allocator);
         self.allocator.destroy(self);
     }
 
+    fn writer(self: *LayerBuilderImpl) pbf.ListWriter {
+        return .{ .list = &self.data, .allocator = self.allocator };
+    }
+
     pub fn addKeyWithoutDupCheck(self: *LayerBuilderImpl, text: []const u8) !IndexValue {
-        const idx = IndexValue.init(self.num_keys);
-        try pbf.appendLengthDelimitedFieldUnmanaged(self.allocator, &self.keys_data, mvt.Layer.keys, text);
-        self.num_keys += 1;
-        return idx;
+        return self.keys.append(self.allocator, text);
     }
 
     pub fn addKey(self: *LayerBuilderImpl, text: []const u8) !IndexValue {
-        if (self.num_keys < max_entries_flat) {
-            if (try findInKeyTable(self.keys_data.items, text)) |idx| return idx;
-            return self.addKeyWithoutDupCheck(text);
-        }
-
-        const map = try self.ensureKeysIndexPopulated();
-        if (map.get(text)) |idx| return idx;
-
-        const idx = try self.addKeyWithoutDupCheck(text);
-        const owned = try self.keys_index_arena.allocator().dupe(u8, text);
-        try map.put(owned, idx);
-        return idx;
+        return self.keys.add(self.allocator, text);
     }
 
     pub fn addValueWithoutDupCheck(self: *LayerBuilderImpl, value: []const u8) !IndexValue {
-        const idx = IndexValue.init(self.num_values);
-        try pbf.appendLengthDelimitedFieldUnmanaged(self.allocator, &self.values_data, mvt.Layer.values, value);
-        self.num_values += 1;
-        return idx;
+        return self.values.append(self.allocator, value);
     }
 
     pub fn addValue(self: *LayerBuilderImpl, value: []const u8) !IndexValue {
-        if (self.num_values < max_entries_flat) {
-            if (try findInValueTable(self.values_data.items, value)) |idx| return idx;
-            return self.addValueWithoutDupCheck(value);
-        }
-
-        const map = try self.ensureValuesIndexPopulated();
-        if (map.get(value)) |idx| return idx;
-
-        const idx = try self.addValueWithoutDupCheck(value);
-        const owned = try self.values_index_arena.allocator().dupe(u8, value);
-        try map.put(owned, idx);
-        return idx;
+        return self.values.add(self.allocator, value);
     }
 
-    pub fn appendFeatureSubmessage(self: *LayerBuilderImpl, allocator: std.mem.Allocator, feature_bytes: []const u8) !void {
-        try pbf.appendLengthDelimitedFieldUnmanaged(allocator, &self.data, mvt.Layer.features, feature_bytes);
-        self.num_features += 1;
+    /// Add a string value given as plain text, with duplicate check.
+    pub fn addStringValue(self: *LayerBuilderImpl, text: []const u8) !IndexValue {
+        self.scratch.clearRetainingCapacity();
+        try pbf.appendLengthDelimitedField(pbf.ListWriter{ .list = &self.scratch, .allocator = self.allocator }, mvt.Value.string_value, text);
+        return self.values.add(self.allocator, self.scratch.items);
     }
 
-    /// Same role as committing a `geometry_feature_builder` into
-    /// `vtzero::detail::layer_builder_impl::message()` in C++: append one nested `Feature`
-    /// (layer field `features`, length-delimited) into `m_data` without a temp feature buffer.
-    pub fn appendFeatureMessageStreaming(
+    pub fn numKeys(self: *const LayerBuilderImpl) u32 {
+        return self.keys.count;
+    }
+
+    pub fn numValues(self: *const LayerBuilderImpl) u32 {
+        return self.values.count;
+    }
+
+    /// Append one nested `Feature` message (layer field `features`) to the
+    /// layer. Space is reserved up front, so either the whole feature is
+    /// written or, on allocation failure, nothing is.
+    pub fn appendFeature(
         self: *LayerBuilderImpl,
-        allocator: std.mem.Allocator,
-        has_id: bool,
-        id_value: u64,
+        id: ?u64,
         feature_type: types.GeomType,
-        geometry_payload: []const u8,
+        geometry: GeometryPayload,
         tags: []const u32,
     ) !void {
+        const geometry_len = geometry.encodedLen();
         var inner_len: usize = 0;
-        if (has_id) {
+        if (id) |id_value| {
             inner_len += pbf.varintSerializedLen(pbf.fieldKey(mvt.Feature.id, .varint));
             inner_len += pbf.varintSerializedLen(id_value);
         }
-        inner_len += pbf.varintSerializedLen(pbf.fieldKey(mvt.Feature.@"type", .varint));
-        inner_len += pbf.varintSerializedLen(@intFromEnum(feature_type));
+        inner_len += pbf.varintSerializedLen(pbf.fieldKey(mvt.Feature.type, .varint));
+        inner_len += pbf.varintSerializedLen(@backingInt(feature_type));
 
         inner_len += pbf.varintSerializedLen(pbf.fieldKey(mvt.Feature.geometry, .length_delimited));
-        inner_len += pbf.varintSerializedLen(geometry_payload.len);
-        inner_len += geometry_payload.len;
+        inner_len += pbf.varintSerializedLen(geometry_len);
+        inner_len += geometry_len;
 
         if (tags.len != 0) {
-            const packed_tags_len = pbf.packedUInt32SerializedLen(tags);
+            const tags_len = pbf.packedUInt32SerializedLen(tags);
             inner_len += pbf.varintSerializedLen(pbf.fieldKey(mvt.Feature.tags, .length_delimited));
-            inner_len += pbf.varintSerializedLen(packed_tags_len);
-            inner_len += packed_tags_len;
+            inner_len += pbf.varintSerializedLen(tags_len);
+            inner_len += tags_len;
         }
 
-        const wrapper_len = pbf.varintSerializedLen(pbf.fieldKey(mvt.Layer.features, .length_delimited)) + pbf.varintSerializedLen(inner_len);
-        try self.data.ensureUnusedCapacity(allocator, wrapper_len + inner_len);
+        const outer_key = pbf.fieldKey(mvt.Layer.features, .length_delimited);
+        const total_len = pbf.varintSerializedLen(outer_key) + pbf.varintSerializedLen(inner_len) + inner_len;
+        try self.data.ensureUnusedCapacity(self.allocator, total_len);
+        const start = self.data.items.len;
 
-        try pbf.appendVarintUnmanaged(allocator, &self.data, pbf.fieldKey(mvt.Layer.features, .length_delimited));
-        try pbf.appendVarintUnmanaged(allocator, &self.data, @intCast(inner_len));
-
-        if (has_id) try pbf.appendVarintFieldUnmanaged(allocator, &self.data, mvt.Feature.id, id_value);
-        try pbf.appendVarintFieldUnmanaged(allocator, &self.data, mvt.Feature.@"type", @intFromEnum(feature_type));
-        try pbf.appendLengthDelimitedFieldUnmanaged(allocator, &self.data, mvt.Feature.geometry, geometry_payload);
-
-        if (tags.len != 0) {
-            try pbf.appendVarintUnmanaged(allocator, &self.data, pbf.fieldKey(mvt.Feature.tags, .length_delimited));
-            const packed_tags_len = pbf.packedUInt32SerializedLen(tags);
-            try pbf.appendVarintUnmanaged(allocator, &self.data, @intCast(packed_tags_len));
-            for (tags) |t| try pbf.appendVarintUnmanaged(allocator, &self.data, t);
+        // Capacity is reserved, so none of the writes below can fail.
+        const w = self.writer();
+        pbf.appendVarint(w, outer_key) catch unreachable;
+        pbf.appendVarint(w, inner_len) catch unreachable;
+        if (id) |id_value| pbf.appendVarintField(w, mvt.Feature.id, id_value) catch unreachable;
+        pbf.appendVarintField(w, mvt.Feature.type, @backingInt(feature_type)) catch unreachable;
+        pbf.appendVarint(w, pbf.fieldKey(mvt.Feature.geometry, .length_delimited)) catch unreachable;
+        pbf.appendVarint(w, geometry_len) catch unreachable;
+        switch (geometry) {
+            .encoded => |bytes| self.data.appendSliceAssumeCapacity(bytes),
+            .commands => |ints| for (ints) |v| pbf.appendVarint(w, v) catch unreachable,
         }
+        if (tags.len != 0) pbf.appendPackedUInt32Field(w, mvt.Feature.tags, tags) catch unreachable;
 
+        std.debug.assert(self.data.items.len - start == total_len);
         self.num_features += 1;
     }
 
+    fn payloadLen(self: *const LayerBuilderImpl) usize {
+        return self.data.items.len + self.keys.data.items.len + self.values.data.items.len;
+    }
+
+    /// Upper bound of the bytes `appendTo` writes. Layers without features
+    /// are not written at all (as in vtzero).
     pub fn estimatedSize(self: *const LayerBuilderImpl) usize {
         if (self.num_features == 0) return 0;
-        return self.data.items.len + self.keys_data.items.len + self.values_data.items.len + 8;
+        return self.payloadLen() + 1 + pbf.max_varint_len;
     }
 
-    /// `vtzero::detail::layer_builder_impl::build()` (from-scratch path): vectored layer into a tile.
-    pub fn appendTileLayerMessage(self: *const LayerBuilderImpl, out: *ByteList) !void {
+    /// Append this layer as a `layers` field of a tile message.
+    pub fn appendTo(self: *const LayerBuilderImpl, w: anytype) !void {
         if (self.num_features == 0) return;
-        const payload_len = self.data.items.len + self.keys_data.items.len + self.values_data.items.len;
-        try pbf.appendVarint(out, pbf.fieldKey(mvt.Tile.layers, .length_delimited));
-        try pbf.appendVarint(out, @intCast(payload_len));
-        try out.appendSlice(self.data.items);
-        try out.appendSlice(self.keys_data.items);
-        try out.appendSlice(self.values_data.items);
+        try pbf.appendVarint(w, pbf.fieldKey(mvt.Tile.layers, .length_delimited));
+        try pbf.appendVarint(w, self.payloadLen());
+        try w.appendSlice(self.data.items);
+        try w.appendSlice(self.keys.data.items);
+        try w.appendSlice(self.values.data.items);
     }
 };
-
-/// Matches `vtzero::detail::layer_builder_impl::build(pbf_tile_builder)` for a built layer
-/// (`add_bytes_vectored(detail::pbf_tile::layers, ...)`).
-pub fn appendBuiltLayerVectored(w: anytype, layer: *const LayerBuilderImpl) !void {
-    if (layer.num_features == 0) return;
-    const payload_len = layer.data.items.len + layer.keys_data.items.len + layer.values_data.items.len;
-    try pbf.appendVarint(w, pbf.fieldKey(mvt.Tile.layers, .length_delimited));
-    try pbf.appendVarint(w, @intCast(payload_len));
-    try w.appendSlice(layer.data.items);
-    try w.appendSlice(layer.keys_data.items);
-    try w.appendSlice(layer.values_data.items);
-}

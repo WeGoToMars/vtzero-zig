@@ -56,16 +56,16 @@ fn testLinestringBuilder(with_id: bool, with_prop: bool) !void {
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     {
         var fbuilder = vtzero.LinestringFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         if (with_id) try fbuilder.setId(17);
 
         try fbuilder.addLinestring(3);
-        try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
-        try fbuilder.setPoint(allocator, .{ .x = 20, .y = 30 });
-        try fbuilder.setPoint(allocator, .{ .x = 30, .y = 40 });
+        try fbuilder.setPoint(.{ .x = 10, .y = 20 });
+        try fbuilder.setPoint(.{ .x = 20, .y = 30 });
+        try fbuilder.setPoint(.{ .x = 30, .y = 40 });
 
-        if (with_prop) try fbuilder.addProperty(allocator, "foo", "bar");
-        try fbuilder.commit(allocator);
+        if (with_prop) try fbuilder.addProperty("foo", "bar");
+        try fbuilder.commit();
     }
 
     const data = try tbuilder.serialize(allocator);
@@ -92,25 +92,25 @@ fn testMultilinestringBuilder(with_id: bool, with_prop: bool) !void {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.LinestringFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
     if (with_id) try fbuilder.setId(17);
     try fbuilder.addLinestring(3);
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
-    try fbuilder.setPoint(allocator, .{ .x = 20, .y = 30 });
-    try fbuilder.setPoint(allocator, .{ .x = 30, .y = 40 });
+    try fbuilder.setPoint(.{ .x = 10, .y = 20 });
+    try fbuilder.setPoint(.{ .x = 20, .y = 30 });
+    try fbuilder.setPoint(.{ .x = 30, .y = 40 });
 
     try fbuilder.addLinestring(2);
-    try fbuilder.setPoint(allocator, .{ .x = 1, .y = 2 });
-    try fbuilder.setPoint(allocator, .{ .x = 2, .y = 1 });
+    try fbuilder.setPoint(.{ .x = 1, .y = 2 });
+    try fbuilder.setPoint(.{ .x = 2, .y = 1 });
 
     if (with_prop) {
         var epv = try vtzero.EncodedPropertyValue.fromString(allocator, "bar");
         defer epv.deinit();
-        try fbuilder.addProperty(allocator, "foo", epv);
+        try fbuilder.addProperty("foo", epv);
     }
 
-    try fbuilder.commit(allocator);
+    try fbuilder.commit();
 
     const data = try tbuilder.serialize(allocator);
     defer allocator.free(data);
@@ -153,7 +153,7 @@ test "Calling add_linestring() with bad values throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.LinestringFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
     // SECTION("0")
     try std.testing.expectError(error.InvalidGeometryCount, fbuilder.addLinestring(0));
@@ -185,7 +185,7 @@ test "Calling add_linestring() twice throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.LinestringFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
     try fbuilder.addLinestring(3);
     try std.testing.expectError(error.IncompleteGeometry, fbuilder.addLinestring(2));
@@ -197,9 +197,9 @@ test "Calling linestring_feature_builder::set_point() throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.LinestringFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
-    try std.testing.expectError(error.InvalidBuilderState, fbuilder.setPoint(allocator, .{ .x = 10, .y = 10 }));
+    try std.testing.expectError(error.InvalidBuilderState, fbuilder.setPoint(.{ .x = 10, .y = 10 }));
 }
 
 test "Calling linestring_feature_builder::set_point() with same point throws" {
@@ -208,11 +208,11 @@ test "Calling linestring_feature_builder::set_point() with same point throws" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.LinestringFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
     try fbuilder.addLinestring(2);
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 10 });
-    try std.testing.expectError(error.ZeroLengthSegment, fbuilder.setPoint(allocator, .{ .x = 10, .y = 10 }));
+    try fbuilder.setPoint(.{ .x = 10, .y = 10 });
+    try std.testing.expectError(error.ZeroLengthSegment, fbuilder.setPoint(.{ .x = 10, .y = 10 }));
 }
 
 test "Calling linestring_feature_builder::set_point() too often throws assert" {
@@ -221,12 +221,12 @@ test "Calling linestring_feature_builder::set_point() too often throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.LinestringFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
     try fbuilder.addLinestring(2);
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
-    try fbuilder.setPoint(allocator, .{ .x = 20, .y = 20 });
-    try std.testing.expectError(error.InvalidBuilderState, fbuilder.setPoint(allocator, .{ .x = 30, .y = 20 }));
+    try fbuilder.setPoint(.{ .x = 10, .y = 20 });
+    try fbuilder.setPoint(.{ .x = 20, .y = 20 });
+    try std.testing.expectError(error.InvalidBuilderState, fbuilder.setPoint(.{ .x = 30, .y = 20 }));
 }
 
 test "Add linestring from container" {
@@ -237,10 +237,10 @@ test "Add linestring from container" {
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     {
         var fbuilder = vtzero.LinestringFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.addLinestring(@intCast(points.len));
-        for (points) |pt| try fbuilder.setPoint(allocator, pt);
-        try fbuilder.commit(allocator);
+        for (points) |pt| try fbuilder.setPoint(pt);
+        try fbuilder.commit();
     }
 
     const data = try tbuilder.serialize(allocator);
@@ -261,13 +261,13 @@ test "Add linestring from iterator with wrong count throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.LinestringFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
     try fbuilder.addLinestring(3);
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
-    try fbuilder.setPoint(allocator, .{ .x = 20, .y = 30 });
+    try fbuilder.setPoint(.{ .x = 10, .y = 20 });
+    try fbuilder.setPoint(.{ .x = 20, .y = 30 });
     // missing 3rd point
-    try std.testing.expectError(error.IncompleteGeometry, fbuilder.commit(allocator));
+    try std.testing.expectError(error.IncompleteGeometry, fbuilder.commit());
 }
 
 test "Adding several linestrings with feature rollback in the middle" {
@@ -278,22 +278,22 @@ test "Adding several linestrings with feature rollback in the middle" {
 
     {
         var fbuilder = vtzero.LinestringFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(1);
         try fbuilder.addLinestring(2);
-        try fbuilder.setPoint(allocator, .{ .x = 10, .y = 10 });
-        try fbuilder.setPoint(allocator, .{ .x = 20, .y = 20 });
-        try fbuilder.commit(allocator);
+        try fbuilder.setPoint(.{ .x = 10, .y = 10 });
+        try fbuilder.setPoint(.{ .x = 20, .y = 20 });
+        try fbuilder.commit();
     }
 
     {
         var fbuilder = vtzero.LinestringFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(2);
         try fbuilder.addLinestring(2);
-        try fbuilder.setPoint(allocator, .{ .x = 10, .y = 10 });
+        try fbuilder.setPoint(.{ .x = 10, .y = 10 });
         // second identical point -> error, feature not committed
-        _ = fbuilder.setPoint(allocator, .{ .x = 10, .y = 10 }) catch |err| {
+        _ = fbuilder.setPoint(.{ .x = 10, .y = 10 }) catch |err| {
             try std.testing.expectEqual(error.ZeroLengthSegment, err);
         };
         // no commit
@@ -301,12 +301,12 @@ test "Adding several linestrings with feature rollback in the middle" {
 
     {
         var fbuilder = vtzero.LinestringFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(3);
         try fbuilder.addLinestring(2);
-        try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
-        try fbuilder.setPoint(allocator, .{ .x = 20, .y = 10 });
-        try fbuilder.commit(allocator);
+        try fbuilder.setPoint(.{ .x = 10, .y = 20 });
+        try fbuilder.setPoint(.{ .x = 20, .y = 10 });
+        try fbuilder.commit();
     }
 
     const data = try tbuilder.serialize(allocator);
@@ -321,4 +321,3 @@ test "Adding several linestrings with feature rollback in the middle" {
     const feat2 = (try layer.nextFeature()) orelse unreachable;
     try std.testing.expectEqual(@as(u64, 3), feat2.id());
 }
-
