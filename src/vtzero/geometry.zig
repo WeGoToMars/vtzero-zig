@@ -106,7 +106,6 @@ pub const GeometryDecoder = struct {
 
     /// Decode a point or multipoint geometry into a handler.
     pub fn decodePoint(self: *GeometryDecoder, handler: anytype) !HandlerResultType(@TypeOf(handler)) {
-        comptime checkHandler(@TypeOf(handler));
         if (!try self.nextCommand(.MOVE_TO)) return error.ExpectedMoveToPoint;
         if (self.count() == 0) return error.ZeroPointCount;
 
@@ -122,7 +121,6 @@ pub const GeometryDecoder = struct {
 
     /// Decode a linestring or multilinestring geometry into a handler.
     pub fn decodeLinestring(self: *GeometryDecoder, handler: anytype) !HandlerResultType(@TypeOf(handler)) {
-        comptime checkHandler(@TypeOf(handler));
         while (try self.nextCommand(.MOVE_TO)) {
             if (self.count() != 1) return error.InvalidLinestringMoveToCount;
             const first = try self.nextPoint();
@@ -143,7 +141,6 @@ pub const GeometryDecoder = struct {
 
     /// Decode a polygon or multipolygon geometry into a handler.
     pub fn decodePolygon(self: *GeometryDecoder, handler: anytype) !HandlerResultType(@TypeOf(handler)) {
-        comptime checkHandler(@TypeOf(handler));
         while (try self.nextCommand(.MOVE_TO)) {
             if (self.count() != 1) return error.InvalidPolygonMoveToCount;
 
@@ -241,36 +238,14 @@ fn callMaybe(handler: anytype, comptime name: []const u8, args: anytype) !void {
     const base = baseType(@TypeOf(handler));
     if (@hasDecl(base, name)) {
         const func = @field(base, name);
+        if (@typeInfo(@TypeOf(func)) != .@"fn")
+            @compileError("geometry handler " ++ @typeName(base) ++ " declares '" ++ name ++ "', which must be a method");
         const return_type = @typeInfo(@TypeOf(func)).@"fn".return_type orelse void;
         if (@typeInfo(return_type) == .error_union) {
             _ = try @call(.auto, func, .{handler} ++ args);
         } else {
             _ = @call(.auto, func, .{handler} ++ args);
         }
-    }
-}
-
-/// All callbacks a geometry handler may declare. Each one is optional.
-const handler_callbacks = [_][]const u8{
-    "points_begin",     "points_point",     "points_end",
-    "linestring_begin", "linestring_point", "linestring_end",
-    "ring_begin",       "ring_point",       "ring_end",
-};
-
-/// Callbacks are optional, so a misspelled one would be skipped silently.
-/// Reject any public declaration that looks like a callback but isn't one.
-fn checkHandler(comptime T: type) void {
-    const base = baseType(T);
-    if (@typeInfo(base) != .@"struct") return;
-    for (std.meta.declarations(base)) |decl| {
-        const looks_like_callback = std.mem.startsWith(u8, decl, "points_") or
-            std.mem.startsWith(u8, decl, "linestring_") or
-            std.mem.startsWith(u8, decl, "ring_");
-        if (!looks_like_callback) continue;
-        for (handler_callbacks) |known| {
-            if (std.mem.eql(u8, decl, known)) break;
-        } else @compileError("geometry handler " ++ @typeName(base) ++ " declares unknown callback '" ++
-            decl ++ "'; valid callbacks are points_{begin,point,end}, linestring_{begin,point,end} and ring_{begin,point,end}");
     }
 }
 

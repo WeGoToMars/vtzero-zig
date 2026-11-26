@@ -247,17 +247,22 @@ const FeatureBuilderCommon = struct {
     }
 
     /// Append `point`, delta-encoded against the cursor, after `prefix` and
-    /// before `suffix`. Coordinates wrap like in the decoder, so any pair of
-    /// i32 points round-trips.
+    /// before `suffix`.
     fn appendPoint(self: *FeatureBuilderCommon, prefix: []const u32, point: Point, suffix: []const u32) !void {
         var buf: [4]u32 = undefined;
         @memcpy(buf[0..prefix.len], prefix);
-        buf[prefix.len] = pbf.encodeZigZag32(point.x -% self.cursor.x);
-        buf[prefix.len + 1] = pbf.encodeZigZag32(point.y -% self.cursor.y);
+        buf[prefix.len] = pbf.encodeZigZag32(try coordinateDelta(self.cursor.x, point.x));
+        buf[prefix.len + 1] = pbf.encodeZigZag32(try coordinateDelta(self.cursor.y, point.y));
         const n = prefix.len + 2 + suffix.len;
         @memcpy(buf[prefix.len + 2 .. n], suffix);
         try self.appendCommands(buf[0..n]);
         self.cursor = point;
+    }
+
+    /// Deltas must fit in i32 (spec 4.3.2). A wrapped delta would decode to
+    /// a different point in decoders that don't wrap.
+    fn coordinateDelta(from: i32, to: i32) !i32 {
+        return std.math.cast(i32, @as(i64, to) - from) orelse error.CoordinateDeltaTooLarge;
     }
 
     /// Check that a geometry part (multipoint, linestring or ring) of
@@ -304,13 +309,19 @@ const FeatureBuilderCommon = struct {
         try self.addTag(idxs.key(), idxs.value());
     }
 
+    /// Copy all properties of `feature`, or none on error.
     fn copyProperties(self: *FeatureBuilderCommon, feature: Feature) !void {
+        const tags_len = self.tags.items.len;
+        errdefer self.tags.shrinkRetainingCapacity(tags_len);
         var f = feature;
         f.resetProperty();
         while (try f.nextProperty()) |prop| try self.addPropertyObject(prop);
     }
 
+    /// All or nothing, like `copyProperties`.
     fn copyPropertiesMapped(self: *FeatureBuilderCommon, feature: Feature, mapper: *PropertyMapper) !void {
+        const tags_len = self.tags.items.len;
+        errdefer self.tags.shrinkRetainingCapacity(tags_len);
         var f = feature;
         f.resetProperty();
         while (try f.nextPropertyIndexes()) |idxs| try self.addPropertyIndexes(try mapper.map(idxs));
@@ -399,8 +410,8 @@ pub const PointFeatureBuilder = struct {
         try self.common.addPropertyIndexes(idxs);
     }
 
-    /// Copy the properties of `feature` by content. Its layer needs loaded
-    /// tables; see `LayerBuilder.addFeature`.
+    /// Copy the properties of `feature` by content, all or none on error.
+    /// Its layer needs loaded tables; see `LayerBuilder.addFeature`.
     pub fn copyProperties(self: *PointFeatureBuilder, feature: Feature) !void {
         try self.common.copyProperties(feature);
     }
@@ -478,8 +489,8 @@ pub const LinestringFeatureBuilder = struct {
         try self.common.addPropertyIndexes(idxs);
     }
 
-    /// Copy the properties of `feature` by content. Its layer needs loaded
-    /// tables; see `LayerBuilder.addFeature`.
+    /// Copy the properties of `feature` by content, all or none on error.
+    /// Its layer needs loaded tables; see `LayerBuilder.addFeature`.
     pub fn copyProperties(self: *LinestringFeatureBuilder, feature: Feature) !void {
         try self.common.copyProperties(feature);
     }
@@ -571,8 +582,8 @@ pub const PolygonFeatureBuilder = struct {
         try self.common.addPropertyIndexes(idxs);
     }
 
-    /// Copy the properties of `feature` by content. Its layer needs loaded
-    /// tables; see `LayerBuilder.addFeature`.
+    /// Copy the properties of `feature` by content, all or none on error.
+    /// Its layer needs loaded tables; see `LayerBuilder.addFeature`.
     pub fn copyProperties(self: *PolygonFeatureBuilder, feature: Feature) !void {
         try self.common.copyProperties(feature);
     }
@@ -612,10 +623,12 @@ pub const GeometryFeatureBuilder = struct {
         try self.common.copyId(feature);
     }
 
-    /// Set the encoded geometry. `geometry.data` is borrowed until `commit`.
+    /// Set the encoded geometry, which must not be empty. `geometry.data` is
+    /// borrowed until `commit`.
     pub fn setGeometry(self: *GeometryFeatureBuilder, geometry: Geometry) !void {
         try self.common.checkBuilding();
         if (self.common.geometry != null) return error.GeometryAlreadySet;
+        if (geometry.data.len == 0) return error.EmptyGeometry;
         self.common.feature_type = geometry.geom_type;
         self.common.geometry = .{ .encoded = geometry.data };
     }
@@ -632,8 +645,8 @@ pub const GeometryFeatureBuilder = struct {
         try self.common.addPropertyIndexes(idxs);
     }
 
-    /// Copy the properties of `feature` by content. Its layer needs loaded
-    /// tables; see `LayerBuilder.addFeature`.
+    /// Copy the properties of `feature` by content, all or none on error.
+    /// Its layer needs loaded tables; see `LayerBuilder.addFeature`.
     pub fn copyProperties(self: *GeometryFeatureBuilder, feature: Feature) !void {
         try self.common.copyProperties(feature);
     }

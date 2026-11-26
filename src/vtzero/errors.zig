@@ -1,5 +1,5 @@
 //! Errors, grouped like vtzero's exceptions. Every public function returns a
-//! subset of `Error`.
+//! subset of `Error`; the geometry decoders also pass on the handler's errors.
 
 const std = @import("std");
 
@@ -50,6 +50,10 @@ pub const GeometryError = error{
     ZeroLengthSegment,
     UnclosedRing,
     InvalidGeometryCount,
+    /// Consecutive points are too far apart: deltas must fit in i32.
+    CoordinateDeltaTooLarge,
+    /// `GeometryFeatureBuilder.setGeometry` got an empty geometry.
+    EmptyGeometry,
 };
 
 /// A property value was read as the wrong type (C++ `type_exception`).
@@ -81,7 +85,8 @@ pub const UsageError = error{
     TooManyTableEntries,
     /// The feature's layer has no tables loaded; see `Layer.loadTables`.
     TablesNotLoaded,
-    /// `TileBuilder.serializeBounded` was given too small a buffer.
+    /// `TileBuilder.serializeBounded` or a `vtzero.output` helper was given
+    /// too small a buffer.
     BufferTooSmall,
 };
 

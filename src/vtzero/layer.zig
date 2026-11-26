@@ -135,7 +135,9 @@ pub const Layer = struct {
     /// tables: free them once with `freeTables`, using the same allocator,
     /// after the last use.
     ///
-    /// The tables are read-only, so threads can share them.
+    /// The tables are read-only, so threads can share them. Iteration state
+    /// lives in each `Layer` and `Feature` value, so each thread iterates its
+    /// own copy.
     pub fn loadTables(self: *Layer, allocator: std.mem.Allocator) !void {
         if (self.tables != null) return;
         // Features hold a pointer to the tables, which keeps them small.
@@ -177,8 +179,6 @@ pub const Layer = struct {
             .data = data,
             .key_table_size = self.key_table_size_value,
             .value_table_size = self.value_table_size_value,
-            .keys_offset = self.keys_offset,
-            .values_offset = self.values_offset,
             .tables = self.tables,
         }, feature_data);
     }
