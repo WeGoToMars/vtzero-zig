@@ -137,25 +137,23 @@ zig build coverage                    # tests under kcov (Linux)
 git clone --depth 1 --branch v1.8.1 https://github.com/mapbox/protozero.git vtzero/third_party/protozero
 ```
 
-It times parsing and decoding the real-world tilesets of [mvt-fixtures](https://github.com/mapbox/mvt-fixtures).
+It runs three modes on the real-world tilesets of [mvt-fixtures](https://github.com/mapbox/mvt-fixtures) and checks that both implementations compute the same checksum:
+
+- **parse-only**: iterate every layer and feature, reading feature ids, types and property counts.
+- **parse+decode**: the same, plus decoding every geometry.
+- **properties**: read the key and value type of every property, building each layer's tables once.
+
+The Zig library is built in ReleaseFast and C++ vtzero with `-O3 -DNDEBUG`, both using the Zig toolchain targeting the native CPU.
 
 Speedup over vtzero (median time on an Apple M5 Pro):
 
-| Folder            | Benchmark    | Speedup |
-|:------------------|:-------------|:--------|
-| bangkok           | parse-only   | 1.636x  |
-| chicago           | parse-only   | 1.630x  |
-| nepal             | parse-only   | 1.835x  |
-| norway            | parse-only   | 1.781x  |
-| osm-qa-astana     | parse-only   | 1.313x  |
-| osm-qa-montevideo | parse-only   | 1.430x  |
-| sanfrancisco      | parse-only   | 1.714x  |
-| uruguay           | parse-only   | 1.752x  |
-| bangkok           | parse+decode | 1.657x  |
-| chicago           | parse+decode | 1.778x  |
-| nepal             | parse+decode | 1.774x  |
-| norway            | parse+decode | 1.802x  |
-| osm-qa-astana     | parse+decode | 1.768x  |
-| osm-qa-montevideo | parse+decode | 1.647x  |
-| sanfrancisco      | parse+decode | 1.881x  |
-| uruguay           | parse+decode | 2.106x  |
+| Folder            | parse-only | parse+decode | properties |
+|:------------------|:-----------|:-------------|:-----------|
+| bangkok           | 1.643x     | 1.638x       | 1.916x     |
+| chicago           | 1.616x     | 1.761x       | 2.013x     |
+| nepal             | 1.624x     | 1.820x       | 2.108x     |
+| norway            | 1.621x     | 1.872x       | 1.794x     |
+| osm-qa-astana     | 1.472x     | 1.905x       | 1.896x     |
+| osm-qa-montevideo | 1.570x     | 1.849x       | 2.096x     |
+| sanfrancisco      | 1.737x     | 1.908x       | 2.025x     |
+| uruguay           | 1.626x     | 2.101x       | 1.450x     |

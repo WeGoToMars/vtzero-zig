@@ -7,6 +7,30 @@ const PathRec = struct {
     path: []const u8,
 };
 
+const Mode = enum {
+    parse,
+    decode,
+    properties,
+
+    fn name(mode: Mode) []const u8 {
+        return switch (mode) {
+            .parse => "parse-only",
+            .decode => "parse+decode",
+            .properties => "properties",
+        };
+    }
+
+    fn flag(mode: Mode) ?[]const u8 {
+        return switch (mode) {
+            .parse => null,
+            .decode => "--decode",
+            .properties => "--properties",
+        };
+    }
+};
+
+const Impl = enum { zig, cpp };
+
 const WorkerResult = struct {
     checksum: u64,
     elapsed_ns: u64,
@@ -16,14 +40,14 @@ fn reportWorkerFailure(
     io: std.Io,
     term: std.process.Child.Term,
     exe_path: []const u8,
-    decode_mode: bool,
+    mode: Mode,
     iters: usize,
     argv: []const []const u8,
     worker_stdout: []const u8,
     worker_stderr: []const u8,
 ) !void {
     var ew = std.Io.File.stderr().writerStreaming(io, &.{});
-    const mode_label: []const u8 = if (decode_mode) "parse+decode" else "parse-only";
+    const mode_label = mode.name();
 
     switch (term) {
         .exited => |code| try ew.interface.print(
@@ -69,7 +93,7 @@ fn medianNs(comptime N: usize, vals: [N]u64) u64 {
     return sorted[N / 2];
 }
 
-fn parseWorkerOutput(stdout: []const u8, decode_mode: bool) !WorkerResult {
+fn parseWorkerOutput(stdout: []const u8, expected_mode: Mode) !WorkerResult {
     var lines = std.mem.tokenizeScalar(u8, stdout, '\n');
     const line = lines.next() orelse return error.InvalidWorkerOutput;
     var cols = std.mem.tokenizeScalar(u8, line, '\t');
@@ -77,8 +101,7 @@ fn parseWorkerOutput(stdout: []const u8, decode_mode: bool) !WorkerResult {
     const checksum_hex = cols.next() orelse return error.InvalidWorkerOutput;
     const elapsed_s = cols.next() orelse return error.InvalidWorkerOutput;
 
-    if (decode_mode and !std.mem.eql(u8, mode, "parse+decode")) return error.InvalidWorkerOutput;
-    if (!decode_mode and !std.mem.eql(u8, mode, "parse-only")) return error.InvalidWorkerOutput;
+    if (!std.mem.eql(u8, mode, expected_mode.name())) return error.InvalidWorkerOutput;
 
     return .{
         .checksum = try std.fmt.parseInt(u64, checksum_hex, 16),
@@ -90,7 +113,7 @@ fn runWorker(
     alloc: std.mem.Allocator,
     io: std.Io,
     exe_path: []const u8,
-    decode_mode: bool,
+    mode: Mode,
     iters: usize,
     paths: []const []const u8,
 ) !WorkerResult {
@@ -98,7 +121,7 @@ fn runWorker(
     defer argv.deinit(alloc);
 
     try argv.append(alloc, exe_path);
-    if (decode_mode) try argv.append(alloc, "--decode");
+    if (mode.flag()) |f| try argv.append(alloc, f);
     try argv.append(alloc, "--iters");
     const iters_str = try std.fmt.allocPrint(alloc, "{d}", .{iters});
     defer alloc.free(iters_str);
@@ -114,11 +137,11 @@ fn runWorker(
     defer alloc.free(res.stderr);
 
     switch (res.term) {
-        .exited => |code| if (code == 0) return parseWorkerOutput(res.stdout, decode_mode),
+        .exited => |code| if (code == 0) return parseWorkerOutput(res.stdout, mode),
         else => {},
     }
 
-    try reportWorkerFailure(io, res.term, exe_path, decode_mode, iters, argv.items, res.stdout, res.stderr);
+    try reportWorkerFailure(io, res.term, exe_path, mode, iters, argv.items, res.stdout, res.stderr);
     return error.WorkerFailed;
 }
 
@@ -232,106 +255,55 @@ pub fn main(init: std.process.Init) !void {
         defer alloc.free(paths);
         for (i..j, 0..) |k, idx| paths[idx] = recs.items[k].path;
 
-        var zig_parse_times: [repeats]u64 = undefined;
-        var zig_decode_times: [repeats]u64 = undefined;
-        var cpp_parse_times: [repeats]u64 = undefined;
-        var cpp_decode_times: [repeats]u64 = undefined;
-
-        var zig_parse_checksum: u64 = 0;
-        var zig_decode_checksum: u64 = 0;
-        var cpp_parse_checksum: u64 = 0;
-        var cpp_decode_checksum: u64 = 0;
+        const modes = std.enums.values(Mode);
+        var times: [modes.len][2][repeats]u64 = undefined;
+        var checksums: [modes.len][2]u64 = undefined;
 
         for (0..repeats) |r| {
-            const decode_first = (r & 1) == 1;
-
-            if (decode_first) {
-                const zd = runWorker(alloc, io, zig_exe, true, iters, paths) catch |err| {
-                    std.debug.print("runWorker failed impl=zig mode=decode folder={s} repeat={d} err={t}\n", .{ folder, r, err });
-                    return err;
-                };
-                const zp = runWorker(alloc, io, zig_exe, false, iters, paths) catch |err| {
-                    std.debug.print("runWorker failed impl=zig mode=parse folder={s} repeat={d} err={t}\n", .{ folder, r, err });
-                    return err;
-                };
-                const cd = runWorker(alloc, io, cpp_exe, true, iters, paths) catch |err| {
-                    std.debug.print("runWorker failed impl=cpp mode=decode folder={s} repeat={d} err={t}\n", .{ folder, r, err });
-                    return err;
-                };
-                const cp = runWorker(alloc, io, cpp_exe, false, iters, paths) catch |err| {
-                    std.debug.print("runWorker failed impl=cpp mode=parse folder={s} repeat={d} err={t}\n", .{ folder, r, err });
-                    return err;
-                };
-                zig_decode_times[r] = zd.elapsed_ns;
-                zig_parse_times[r] = zp.elapsed_ns;
-                cpp_decode_times[r] = cd.elapsed_ns;
-                cpp_parse_times[r] = cp.elapsed_ns;
-                zig_decode_checksum = zd.checksum;
-                zig_parse_checksum = zp.checksum;
-                cpp_decode_checksum = cd.checksum;
-                cpp_parse_checksum = cp.checksum;
-            } else {
-                const zp = runWorker(alloc, io, zig_exe, false, iters, paths) catch |err| {
-                    std.debug.print("runWorker failed impl=zig mode=parse folder={s} repeat={d} err={t}\n", .{ folder, r, err });
-                    return err;
-                };
-                const zd = runWorker(alloc, io, zig_exe, true, iters, paths) catch |err| {
-                    std.debug.print("runWorker failed impl=zig mode=decode folder={s} repeat={d} err={t}\n", .{ folder, r, err });
-                    return err;
-                };
-                const cp = runWorker(alloc, io, cpp_exe, false, iters, paths) catch |err| {
-                    std.debug.print("runWorker failed impl=cpp mode=parse folder={s} repeat={d} err={t}\n", .{ folder, r, err });
-                    return err;
-                };
-                const cd = runWorker(alloc, io, cpp_exe, true, iters, paths) catch |err| {
-                    std.debug.print("runWorker failed impl=cpp mode=decode folder={s} repeat={d} err={t}\n", .{ folder, r, err });
-                    return err;
-                };
-                zig_parse_times[r] = zp.elapsed_ns;
-                zig_decode_times[r] = zd.elapsed_ns;
-                cpp_parse_times[r] = cp.elapsed_ns;
-                cpp_decode_times[r] = cd.elapsed_ns;
-                zig_parse_checksum = zp.checksum;
-                zig_decode_checksum = zd.checksum;
-                cpp_parse_checksum = cp.checksum;
-                cpp_decode_checksum = cd.checksum;
+            // Rotate the order of the modes and alternate which implementation
+            // runs first, so neither always runs right after the other.
+            for (0..modes.len) |m0| {
+                const m = (m0 + r) % modes.len;
+                for (0..2) |k0| {
+                    const k = (k0 + r) % 2;
+                    const impl: Impl = @fromBackingInt(@intCast(k));
+                    const exe = switch (impl) {
+                        .zig => zig_exe,
+                        .cpp => cpp_exe,
+                    };
+                    const res = runWorker(alloc, io, exe, modes[m], iters, paths) catch |err| {
+                        std.debug.print("runWorker failed impl={t} mode={s} folder={s} repeat={d} err={t}\n", .{ impl, modes[m].name(), folder, r, err });
+                        return err;
+                    };
+                    times[m][k][r] = res.elapsed_ns;
+                    checksums[m][k] = res.checksum;
+                }
             }
         }
 
-        const zig_parse_med = medianNs(repeats, zig_parse_times) / iters;
-        const zig_decode_med = medianNs(repeats, zig_decode_times) / iters;
-        const cpp_parse_med = medianNs(repeats, cpp_parse_times) / iters;
-        const cpp_decode_med = medianNs(repeats, cpp_decode_times) / iters;
-        if (zig_parse_checksum != cpp_parse_checksum) mismatches += 1;
-        if (zig_decode_checksum != cpp_decode_checksum) mismatches += 1;
-        var speedup_buf: [64]u8 = undefined;
-
-        std.debug.print(
-            "[BENCH] folder={s} mode=parse-only tiles={d} checksum={s} (median/p95 ns) zig={d}/{d} cpp={d}/{d} speedup={s}\n",
-            .{
-                folder,
-                paths.len,
-                if (zig_parse_checksum == cpp_parse_checksum) "✓" else "✗",
-                zig_parse_med,
-                p95Ns(repeats, zig_parse_times) / iters,
-                cpp_parse_med,
-                p95Ns(repeats, cpp_parse_times) / iters,
-                try formatSpeedup(&speedup_buf, @as(f64, @floatFromInt(cpp_parse_med)) / @as(f64, @floatFromInt(zig_parse_med))),
-            },
-        );
-        std.debug.print(
-            "[BENCH] folder={s} mode=parse+decode tiles={d} checksum={s} | Times: (median/p95 ns) zig={d}/{d} cpp={d}/{d} speedup={s}\n",
-            .{
-                folder,
-                paths.len,
-                if (zig_decode_checksum == cpp_decode_checksum) "✓" else "✗",
-                zig_decode_med,
-                p95Ns(repeats, zig_decode_times) / iters,
-                cpp_decode_med,
-                p95Ns(repeats, cpp_decode_times) / iters,
-                try formatSpeedup(&speedup_buf, @as(f64, @floatFromInt(cpp_decode_med)) / @as(f64, @floatFromInt(zig_decode_med))),
-            },
-        );
+        for (modes, 0..) |mode, m| {
+            const zig_t = times[m][@backingInt(Impl.zig)];
+            const cpp_t = times[m][@backingInt(Impl.cpp)];
+            const zig_med = medianNs(repeats, zig_t) / iters;
+            const cpp_med = medianNs(repeats, cpp_t) / iters;
+            const same = checksums[m][0] == checksums[m][1];
+            if (!same) mismatches += 1;
+            var speedup_buf: [64]u8 = undefined;
+            std.debug.print(
+                "[BENCH] folder={s} mode={s} tiles={d} checksum={s} (median/p95 ns) zig={d}/{d} cpp={d}/{d} speedup={s}\n",
+                .{
+                    folder,
+                    mode.name(),
+                    paths.len,
+                    if (same) "✓" else "✗",
+                    zig_med,
+                    p95Ns(repeats, zig_t) / iters,
+                    cpp_med,
+                    p95Ns(repeats, cpp_t) / iters,
+                    try formatSpeedup(&speedup_buf, @as(f64, @floatFromInt(cpp_med)) / @as(f64, @floatFromInt(zig_med))),
+                },
+            );
+        }
 
         i = j;
     }
