@@ -549,3 +549,45 @@ test "generic value indexes for uint, float and double" {
     try std.testing.expect(b.value() != c.value());
     try std.testing.expectEqual(@as(u32, 3), lb.layer.numValues());
 }
+
+// --- Fast paths ---
+
+test "property value type reads only the key, the getter checks the value" {
+    // string_value (tag 1, length-delimited) whose length runs past the end.
+    const truncated = vtzero.PropertyValue.init(&.{ 0x0a, 0x05, 'a' });
+    try std.testing.expectEqual(vtzero.PropertyValueType.string_value, try truncated.type());
+    try std.testing.expectError(error.UnexpectedEof, truncated.stringValue());
+    // Wire type 3 (start group) is not supported.
+    try std.testing.expectError(error.UnsupportedWireType, vtzero.PropertyValue.init(&.{0x0b}).type());
+    try std.testing.expectError(error.MissingTagValue, vtzero.PropertyValue.init(&.{}).type());
+}
+
+test "property count is right for any tags length" {
+    // Tags of one-byte and two-byte varints, at lengths around the
+    // eight-byte steps of the word-at-a-time count.
+    var tags: [40]u8 = undefined;
+    for (0..tags.len) |len| {
+        var expected: usize = 0;
+        var n: usize = 0;
+        while (n < len) {
+            if (n + 2 <= len and n % 3 == 0) {
+                tags[n] = 0x81;
+                tags[n + 1] = 0x01;
+                n += 2;
+            } else {
+                tags[n] = 0x00;
+                n += 1;
+            }
+            expected += 1;
+        }
+        if (expected % 2 != 0) continue;
+        var feature_data: [64]u8 = undefined;
+        feature_data[0] = 0x12; // tags, length-delimited
+        feature_data[1] = @intCast(len);
+        @memcpy(feature_data[2..][0..len], tags[0..len]);
+        @memcpy(feature_data[2 + len ..][0..4], &[_]u8{ 0x22, 0x02, 0x09, 0x00 }); // geometry
+        // Table sizes large enough for the indexes used above.
+        const feature = try vtzero.Feature.init(&.{}, 200, 200, feature_data[0 .. len + 6]);
+        try std.testing.expectEqual(expected / 2, feature.numProperties());
+    }
+}
