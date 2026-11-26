@@ -113,11 +113,7 @@ pub const Feature = struct {
         // Spec 4.2 requires a geometry field.
         if (result.geometry_data == null) return error.MissingGeometryField;
 
-        // Count the varints: one per byte with the high bit clear.
-        var count: usize = 0;
-        for (result.properties) |b| {
-            if ((b & 0x80) == 0) count += 1;
-        }
+        const count = countVarints(result.properties);
         // Spec 4.4 stores tags as key/value index pairs.
         if ((count % 2) != 0) return error.UnpairedPropertyIndexes;
         result.num_properties_value = count / 2;
@@ -197,6 +193,19 @@ pub const Feature = struct {
         };
     }
 };
+
+/// Count the varints in a packed field: one per byte with the high bit clear.
+fn countVarints(data: []const u8) usize {
+    var count: usize = 0;
+    var i: usize = 0;
+    // Eight bytes at a time: count the bytes whose high bit is clear.
+    while (i + 8 <= data.len) : (i += 8) {
+        const word = std.mem.readInt(u64, data[i..][0..8], .little);
+        count += @popCount(~word & 0x8080808080808080);
+    }
+    for (data[i..]) |b| count += @intFromBool(b < 0x80);
+    return count;
+}
 
 /// Find entry `index` of the key or value table (`tag`) in `layer_data`,
 /// scanning from `offset`, which must not be past the table's first entry.

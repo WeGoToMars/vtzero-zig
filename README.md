@@ -149,11 +149,11 @@ Speedup over vtzero (median time on an Apple M5 Pro):
 
 | Folder            | parse-only | parse+decode | properties |
 |:------------------|:-----------|:-------------|:-----------|
-| bangkok           | 1.643x     | 1.638x       | 1.916x     |
-| chicago           | 1.616x     | 1.761x       | 2.013x     |
-| nepal             | 1.624x     | 1.820x       | 2.108x     |
-| norway            | 1.621x     | 1.872x       | 1.794x     |
-| osm-qa-astana     | 1.472x     | 1.905x       | 1.896x     |
-| osm-qa-montevideo | 1.570x     | 1.849x       | 2.096x     |
-| sanfrancisco      | 1.737x     | 1.908x       | 2.025x     |
-| uruguay           | 1.626x     | 2.101x       | 1.450x     |
+| bangkok           | 1.961x     | 1.709x       | 1.886x     |
+| chicago           | 1.828x     | 1.758x       | 1.818x     |
+| nepal             | 1.813x     | 1.822x       | 2.028x     |
+| norway            | 1.851x     | 1.944x       | 1.715x     |
+| osm-qa-astana     | 1.880x     | 2.133x       | 2.008x     |
+| osm-qa-montevideo | 2.221x     | 2.358x       | 2.070x     |
+| sanfrancisco      | 1.959x     | 2.078x       | 1.942x     |
+| uruguay           | 1.871x     | 2.293x       | 1.400x     |

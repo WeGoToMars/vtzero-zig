@@ -17,12 +17,15 @@ pub const PropertyValue = struct {
         return self.data != null;
     }
 
-    /// Determine the value type from the first field in the value message.
+    /// The value's type, read from the key of its first field. As in vtzero,
+    /// only the getter for that type reads and checks the value.
     pub fn @"type"(self: PropertyValue) !PropertyValueType {
         const data = self.data orelse return error.InvalidPropertyValue;
-        var reader = pbf.Reader.init(data);
-        const field = (try reader.next()) orelse return error.MissingTagValue;
-        return validPropertyType(field.tag, field.wire_type);
+        if (data.len == 0) return error.MissingTagValue;
+        var pos: usize = 0;
+        const key = try pbf.decodeKeyAt(data, &pos);
+        const wire_type = std.enums.fromInt(pbf.WireType, key.wire_type) orelse return error.UnsupportedWireType;
+        return validPropertyType(key.tag, wire_type);
     }
 
     pub fn stringValue(self: PropertyValue) ![]const u8 {
