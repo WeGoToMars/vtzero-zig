@@ -11,6 +11,7 @@ const property_value_mod = @import("property_value.zig");
 pub const LayerBuilder = builder_mod.LayerBuilder;
 pub const EncodedPropertyValue = encoded_value_mod.EncodedPropertyValue;
 pub const PropertyValue = property_value_mod.PropertyValue;
+pub const PropertyValueType = types.PropertyValueType;
 
 /// Cache for mapping property keys to key table indexes.
 /// Mirrors the behavior tested in C++ `vtzero::key_index`.
@@ -99,67 +100,71 @@ pub const ValueIndexString = struct {
         if (self.map.get(value)) |idx| return idx;
         const owned = try self.allocator.dupe(u8, value);
         errdefer self.allocator.free(owned);
-        var epv = try EncodedPropertyValue.fromString(self.allocator, owned);
-        defer epv.deinit();
-        const idx = try self.layer_builder.addEncodedValue(epv);
-        try self.map.put(self.allocator, owned, idx);
+        try self.map.ensureUnusedCapacity(self.allocator, 1);
+        const idx = try self.layer_builder.layer.addStringValue(owned);
+        self.map.putAssumeCapacityNoClobber(owned, idx);
         return idx;
     }
 };
 
-pub const ValueIndexInt = struct {
-    allocator: std.mem.Allocator,
-    layer_builder: *LayerBuilder,
-    map: std.AutoHashMapUnmanaged(i64, IndexValue) = .empty,
+/// Cache mapping values of type `T` to value table indexes, storing them as
+/// `value_type`. Like C++ `vtzero::value_index<TInternal, TExternal>`.
+/// Floats are compared by bit pattern, so 0.0 and -0.0 are different
+/// values and every NaN equals itself.
+pub fn ValueIndex(comptime T: type, comptime value_type: PropertyValueType) type {
+    const Key = switch (@typeInfo(T)) {
+        .float => @Int(.unsigned, @bitSizeOf(T)),
+        else => T,
+    };
+    return struct {
+        const Self = @This();
 
-    pub fn init(allocator: std.mem.Allocator, layer_builder: *LayerBuilder) ValueIndexInt {
-        return .{ .allocator = allocator, .layer_builder = layer_builder };
-    }
+        allocator: std.mem.Allocator,
+        layer_builder: *LayerBuilder,
+        map: std.AutoHashMapUnmanaged(Key, IndexValue) = .empty,
 
-    pub fn deinit(self: *ValueIndexInt) void {
-        self.map.deinit(self.allocator);
-        self.* = undefined;
-    }
+        pub fn init(allocator: std.mem.Allocator, layer_builder: *LayerBuilder) Self {
+            return .{ .allocator = allocator, .layer_builder = layer_builder };
+        }
 
-    pub fn get(self: *ValueIndexInt, value: i64) !IndexValue {
-        if (self.map.get(value)) |idx| return idx;
-        var epv = try EncodedPropertyValue.fromInt(self.allocator, value);
-        defer epv.deinit();
-        const idx = try self.layer_builder.addEncodedValue(epv);
-        try self.map.put(self.allocator, value, idx);
-        return idx;
-    }
-};
+        pub fn deinit(self: *Self) void {
+            self.map.deinit(self.allocator);
+            self.* = undefined;
+        }
 
-pub const ValueIndexSInt = struct {
-    allocator: std.mem.Allocator,
-    layer_builder: *LayerBuilder,
-    map: std.AutoHashMapUnmanaged(i64, IndexValue) = .empty,
+        pub fn get(self: *Self, value: T) !IndexValue {
+            const gop = try self.map.getOrPut(self.allocator, if (Key == T) value else @bitCast(value));
+            if (gop.found_existing) return gop.value_ptr.*;
+            errdefer self.map.removeByPtr(gop.key_ptr);
+            var buf: encoded_value_mod.ScalarBuffer = undefined;
+            const encoded = switch (value_type) {
+                .float_value => encoded_value_mod.encodeFloat(&buf, value),
+                .double_value => encoded_value_mod.encodeDouble(&buf, value),
+                .int_value => encoded_value_mod.encodeInt(&buf, value),
+                .uint_value => encoded_value_mod.encodeUInt(&buf, value),
+                .sint_value => encoded_value_mod.encodeSInt(&buf, value),
+                .bool_value => encoded_value_mod.encodeBool(&buf, value),
+                .string_value => @compileError("use ValueIndexString for strings"),
+            };
+            gop.value_ptr.* = try self.layer_builder.layer.addValue(encoded);
+            return gop.value_ptr.*;
+        }
+    };
+}
 
-    pub fn init(allocator: std.mem.Allocator, layer_builder: *LayerBuilder) ValueIndexSInt {
-        return .{ .allocator = allocator, .layer_builder = layer_builder };
-    }
+pub const ValueIndexInt = ValueIndex(i64, .int_value);
+pub const ValueIndexSInt = ValueIndex(i64, .sint_value);
+pub const ValueIndexUInt = ValueIndex(u64, .uint_value);
+pub const ValueIndexFloat = ValueIndex(f32, .float_value);
+pub const ValueIndexDouble = ValueIndex(f64, .double_value);
+/// For small unsigned integers such as enums.
+pub const ValueIndexSmallUInt = ValueIndex(u32, .uint_value);
 
-    pub fn deinit(self: *ValueIndexSInt) void {
-        self.map.deinit(self.allocator);
-        self.* = undefined;
-    }
-
-    pub fn get(self: *ValueIndexSInt, value: i64) !IndexValue {
-        if (self.map.get(value)) |idx| return idx;
-        var epv = try EncodedPropertyValue.fromSInt(self.allocator, value);
-        defer epv.deinit();
-        const idx = try self.layer_builder.addEncodedValue(epv);
-        try self.map.put(self.allocator, value, idx);
-        return idx;
-    }
-};
-
+/// Index for the two boolean values.
 pub const ValueIndexBool = struct {
     allocator: std.mem.Allocator,
     layer_builder: *LayerBuilder,
-    idx_false: ?IndexValue = null,
-    idx_true: ?IndexValue = null,
+    indexes: [2]?IndexValue = .{ null, null },
 
     pub fn init(allocator: std.mem.Allocator, layer_builder: *LayerBuilder) ValueIndexBool {
         return .{ .allocator = allocator, .layer_builder = layer_builder };
@@ -170,45 +175,10 @@ pub const ValueIndexBool = struct {
     }
 
     pub fn get(self: *ValueIndexBool, value: bool) !IndexValue {
-        if (value) {
-            if (self.idx_true) |idx| return idx;
-            var epv = try EncodedPropertyValue.fromBool(self.allocator, true);
-            defer epv.deinit();
-            const idx = try self.layer_builder.addEncodedValue(epv);
-            self.idx_true = idx;
-            return idx;
-        } else {
-            if (self.idx_false) |idx| return idx;
-            var epv = try EncodedPropertyValue.fromBool(self.allocator, false);
-            defer epv.deinit();
-            const idx = try self.layer_builder.addEncodedValue(epv);
-            self.idx_false = idx;
-            return idx;
-        }
+        const slot = &self.indexes[@intFromBool(value)];
+        if (slot.*) |idx| return idx;
+        var buf: encoded_value_mod.ScalarBuffer = undefined;
+        slot.* = try self.layer_builder.layer.addValue(encoded_value_mod.encodeBool(&buf, value));
+        return slot.*.?;
     }
 };
-
-pub const ValueIndexSmallUInt = struct {
-    allocator: std.mem.Allocator,
-    layer_builder: *LayerBuilder,
-    map: std.AutoHashMapUnmanaged(u32, IndexValue) = .empty,
-
-    pub fn init(allocator: std.mem.Allocator, layer_builder: *LayerBuilder) ValueIndexSmallUInt {
-        return .{ .allocator = allocator, .layer_builder = layer_builder };
-    }
-
-    pub fn deinit(self: *ValueIndexSmallUInt) void {
-        self.map.deinit(self.allocator);
-        self.* = undefined;
-    }
-
-    pub fn get(self: *ValueIndexSmallUInt, value: u32) !IndexValue {
-        if (self.map.get(value)) |idx| return idx;
-        var epv = try EncodedPropertyValue.fromUInt(self.allocator, value);
-        defer epv.deinit();
-        const idx = try self.layer_builder.addEncodedValue(epv);
-        try self.map.put(self.allocator, value, idx);
-        return idx;
-    }
-};
-

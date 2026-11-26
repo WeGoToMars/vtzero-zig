@@ -22,4 +22,3 @@ pub const Property = struct {
         return self.value_data;
     }
 };
-

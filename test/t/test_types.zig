@@ -105,4 +105,3 @@ test "GeomType names" {
     try std.testing.expectEqualStrings("linestring", vtzero.geomTypeName(.LINESTRING));
     try std.testing.expectEqualStrings("polygon", vtzero.geomTypeName(.POLYGON));
 }
-

@@ -274,4 +274,3 @@ test "property inequality comparison operator" {
     try std.testing.expect(!std.mem.eql(u8, p1.value().data.?, p3.value().data.?));
     try std.testing.expect(!std.mem.eql(u8, p3.key(), p4.key()));
 }
-

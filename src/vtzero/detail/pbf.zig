@@ -18,6 +18,55 @@ pub const Field = struct {
     varint_value: ?u64 = null,
 };
 
+/// Decoded field key.
+pub const Key = struct {
+    tag: u32,
+    wire_type: u3,
+};
+
+/// Decode a field key at `pos`. Like protozero, the key is read as a
+/// 32-bit varint, so tags never exceed 2^29 - 1; tag 0 is rejected.
+pub inline fn decodeKeyAt(data: []const u8, pos: *usize) !Key {
+    const key: u32 = @truncate(try decodeVarintAt(data, pos));
+    if (key >> 3 == 0) return error.InvalidTag;
+    return .{ .tag = key >> 3, .wire_type = @truncate(key) };
+}
+
+/// Advance `pos` by `n` bytes, failing if fewer than `n` bytes remain.
+/// Written as a subtraction so a huge `n` cannot overflow.
+pub fn skipBytes(data: []const u8, pos: *usize, n: u64) ![]const u8 {
+    if (n > data.len - pos.*) return error.UnexpectedEof;
+    const start = pos.*;
+    pos.* += @intCast(n);
+    return data[start..pos.*];
+}
+
+/// Decode a length prefix at `pos` and return the payload that follows it.
+pub fn decodeLengthDelimitedAt(data: []const u8, pos: *usize) ![]const u8 {
+    const len = try decodeVarintAt(data, pos);
+    return skipBytes(data, pos, len);
+}
+
+/// Advance past a field value of wire type `wt_num` without materializing it.
+pub inline fn skipFieldValueAt(data: []const u8, pos: *usize, wt_num: u3) !void {
+    switch (wt_num) {
+        @backingInt(WireType.varint) => {
+            const start = pos.*;
+            while (pos.* < data.len) {
+                const b = data[pos.*];
+                pos.* += 1;
+                if ((b & 0x80) == 0) return;
+                if (pos.* - start >= 10) return error.VarintOverflow;
+            }
+            return error.UnexpectedEof;
+        },
+        @backingInt(WireType.fixed64) => _ = try skipBytes(data, pos, 8),
+        @backingInt(WireType.length_delimited) => _ = try decodeLengthDelimitedAt(data, pos),
+        @backingInt(WireType.fixed32) => _ = try skipBytes(data, pos, 4),
+        else => return error.UnsupportedWireType,
+    }
+}
+
 /// Lightweight protobuf reader that iterates fields without copying.
 pub const Reader = struct {
     data: []const u8,
@@ -27,62 +76,22 @@ pub const Reader = struct {
         return .{ .data = data };
     }
 
-    /// Advance past a field's value without materializing any value or slice.
-    fn skipFieldValue(self: *Reader, wt_num: u3) !void {
-        switch (wt_num) {
-            @intFromEnum(WireType.varint) => {
-                const start = self.pos;
-                while (self.pos < self.data.len) {
-                    const b = self.data[self.pos];
-                    self.pos += 1;
-                    if ((b & 0x80) == 0) return;
-                    if (self.pos - start >= 10) return error.VarintOverflow;
-                }
-                return error.UnexpectedEof;
-            },
-            @intFromEnum(WireType.fixed64) => {
-                if (self.pos + 8 > self.data.len) return error.UnexpectedEof;
-                self.pos += 8;
-            },
-            @intFromEnum(WireType.length_delimited) => {
-                const len = try decodeVarintAt(self.data, &self.pos);
-                if (len > std.math.maxInt(usize)) return error.LengthOverflow;
-                const usize_len: usize = @intCast(len);
-                if (self.pos + usize_len > self.data.len) return error.UnexpectedEof;
-                self.pos += usize_len;
-            },
-            @intFromEnum(WireType.fixed32) => {
-                if (self.pos + 4 > self.data.len) return error.UnexpectedEof;
-                self.pos += 4;
-            },
-            else => return error.UnsupportedWireType,
-        }
-    }
-
-    /// Scan forward to the next `length_delimited` field with `target_tag`,
-    /// skipping non-matching fields without creating any `Field` struct or slice.
-    /// Returns the matched field's payload bytes, or null at end-of-message.
+    /// Skip to the next field with `target_tag` and `target_wire_type` and
+    /// return its payload (empty unless length-delimited), or null at the end.
     pub fn skipToTag(self: *Reader, target_tag: u32, target_wire_type: WireType) !?[]const u8 {
-        while (self.pos < self.data.len) {
-            const key = try decodeVarintAt(self.data, &self.pos);
-            const tag = @as(u32, @intCast(key >> 3));
-            if (tag == 0) return error.InvalidTag;
-            const wt_num = @as(u3, @truncate(key & 0x7));
-
-            if (tag == target_tag and wt_num == @intFromEnum(target_wire_type)) {
+        // Work on a local copy of `pos` so it can stay in a register.
+        const data = self.data;
+        var pos = self.pos;
+        defer self.pos = pos;
+        while (pos < data.len) {
+            const key = try decodeKeyAt(data, &pos);
+            if (key.tag == target_tag and key.wire_type == @backingInt(target_wire_type)) {
                 if (target_wire_type == .length_delimited) {
-                    const len = try decodeVarintAt(self.data, &self.pos);
-                    if (len > std.math.maxInt(usize)) return error.LengthOverflow;
-                    const usize_len: usize = @intCast(len);
-                    if (self.pos + usize_len > self.data.len) return error.UnexpectedEof;
-                    const start = self.pos;
-                    self.pos += usize_len;
-                    return self.data[start..self.pos];
+                    return try decodeLengthDelimitedAt(data, &pos);
                 }
                 return &.{};
             }
-
-            try self.skipFieldValue(wt_num);
+            try skipFieldValueAt(data, &pos, key.wire_type);
         }
         return null;
     }
@@ -90,46 +99,26 @@ pub const Reader = struct {
     /// Returns the next field in message order.
     /// `field.data` is always the raw bytes for that field value.
     pub fn next(self: *Reader) !?Field {
-        if (self.pos >= self.data.len) return null;
+        const data = self.data;
+        var pos = self.pos;
+        defer self.pos = pos;
+        if (pos >= data.len) return null;
 
-        const key = try decodeVarintAt(self.data, &self.pos);
-        const tag = @as(u32, @intCast(key >> 3));
-        if (tag == 0) return error.InvalidTag;
-
-        const wt_num = @as(u3, @truncate(key & 0x7));
-
-        return switch (wt_num) {
-            @intFromEnum(WireType.varint) => blk: {
-                const start = self.pos;
-                const value = try decodeVarintAt(self.data, &self.pos);
+        const key = try decodeKeyAt(data, &pos);
+        return switch (key.wire_type) {
+            @backingInt(WireType.varint) => blk: {
+                const start = pos;
+                const value = try decodeVarintAt(data, &pos);
                 break :blk Field{
-                    .tag = tag,
+                    .tag = key.tag,
                     .wire_type = .varint,
-                    .data = self.data[start..self.pos],
+                    .data = data[start..pos],
                     .varint_value = value,
                 };
             },
-            @intFromEnum(WireType.fixed64) => blk: {
-                if (self.pos + 8 > self.data.len) return error.UnexpectedEof;
-                const start = self.pos;
-                self.pos += 8;
-                break :blk Field{ .tag = tag, .wire_type = .fixed64, .data = self.data[start..self.pos], .varint_value = null };
-            },
-            @intFromEnum(WireType.length_delimited) => blk: {
-                const len = try decodeVarintAt(self.data, &self.pos);
-                if (len > std.math.maxInt(usize)) return error.LengthOverflow;
-                const usize_len: usize = @intCast(len);
-                if (self.pos + usize_len > self.data.len) return error.UnexpectedEof;
-                const start = self.pos;
-                self.pos += usize_len;
-                break :blk Field{ .tag = tag, .wire_type = .length_delimited, .data = self.data[start..self.pos], .varint_value = null };
-            },
-            @intFromEnum(WireType.fixed32) => blk: {
-                if (self.pos + 4 > self.data.len) return error.UnexpectedEof;
-                const start = self.pos;
-                self.pos += 4;
-                break :blk Field{ .tag = tag, .wire_type = .fixed32, .data = self.data[start..self.pos], .varint_value = null };
-            },
+            @backingInt(WireType.fixed64) => .{ .tag = key.tag, .wire_type = .fixed64, .data = try skipBytes(data, &pos, 8) },
+            @backingInt(WireType.length_delimited) => .{ .tag = key.tag, .wire_type = .length_delimited, .data = try decodeLengthDelimitedAt(data, &pos) },
+            @backingInt(WireType.fixed32) => .{ .tag = key.tag, .wire_type = .fixed32, .data = try skipBytes(data, &pos, 4) },
             else => error.UnsupportedWireType,
         };
     }
@@ -148,17 +137,21 @@ pub fn decodeVarint(data: []const u8) !u64 {
 }
 
 /// Decode a varint from `data` at `pos`, updating `pos` to the first byte after it.
-pub fn decodeVarintAt(data: []const u8, pos: *usize) !u64 {
-    if (pos.* >= data.len) return error.UnexpectedEof;
-
-    // Fast path: one-byte varints are very common.
-    const b0 = data[pos.*];
-    if ((b0 & 0x80) == 0) {
+/// Most varints in a vector tile are one byte long, so that case is inlined.
+pub inline fn decodeVarintAt(data: []const u8, pos: *usize) !u64 {
+    if (pos.* < data.len and data[pos.*] < 0x80) {
+        const b0 = data[pos.*];
         pos.* += 1;
         return b0;
     }
+    return decodeVarintSlow(data, pos);
+}
+
+fn decodeVarintSlow(data: []const u8, pos: *usize) !u64 {
+    if (pos.* >= data.len) return error.UnexpectedEof;
 
     // Fast path: two-byte varints are the most common multi-byte case.
+    const b0 = data[pos.*];
     if (pos.* + 1 >= data.len) return error.UnexpectedEof;
     const b1 = data[pos.* + 1];
     if ((b1 & 0x80) == 0) {
@@ -186,28 +179,6 @@ pub fn decodeVarintAt(data: []const u8, pos: *usize) !u64 {
     }
 }
 
-pub fn decodeUint32(data: []const u8) !u32 {
-    const value = try decodeVarint(data);
-    return std.math.cast(u32, value) orelse error.IntegerOverflow;
-}
-
-pub fn decodeUint64(data: []const u8) !u64 {
-    return decodeVarint(data);
-}
-
-pub fn decodeInt64(data: []const u8) !i64 {
-    const value = try decodeVarint(data);
-    return std.math.cast(i64, value) orelse error.IntegerOverflow;
-}
-
-pub fn decodeSint64(data: []const u8) !i64 {
-    return decodeZigZag64(try decodeVarint(data));
-}
-
-pub fn decodeBool(data: []const u8) !bool {
-    return (try decodeVarint(data)) != 0;
-}
-
 pub fn decodeFloat(data: []const u8) !f32 {
     if (data.len != 4) return error.UnexpectedEof;
     return @bitCast(std.mem.readInt(u32, data[0..4], .little));
@@ -230,6 +201,14 @@ pub fn decodeZigZag64(value: u64) i64 {
     return shifted ^ mask;
 }
 
+pub fn encodeZigZag32(value: i32) u32 {
+    return (@as(u32, @bitCast(value)) << 1) ^ @as(u32, @bitCast(value >> 31));
+}
+
+pub fn encodeZigZag64(value: i64) u64 {
+    return (@as(u64, @bitCast(value)) << 1) ^ @as(u64, @bitCast(value >> 63));
+}
+
 /// Iterator for packed `uint32` payloads (for example geometry and tags arrays).
 pub const PackedUInt32Iterator = struct {
     data: []const u8,
@@ -249,9 +228,12 @@ pub const PackedUInt32Iterator = struct {
 
 // Encoding
 
+/// Longest possible varint encoding of a `u64`.
+pub const max_varint_len = 10;
+
 /// Protobuf field key: `(tag << 3) | wire_type`.
 pub fn fieldKey(tag: u32, wire: WireType) u64 {
-    return (@as(u64, tag) << 3) | @as(u64, @intFromEnum(wire));
+    return (@as(u64, tag) << 3) | @as(u64, @backingInt(wire));
 }
 
 /// Byte length of `value` when encoded as a protobuf varint.
@@ -272,28 +254,34 @@ pub fn packedUInt32SerializedLen(values: []const u32) usize {
     return n;
 }
 
-pub fn appendVarintUnmanaged(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged(u8), value: u64) !void {
+/// Write `value` as a varint to the start of `buf` and return the number of
+/// bytes written. `buf` must hold at least `varintSerializedLen(value)` bytes.
+pub fn writeVarint(buf: []u8, value: u64) usize {
     var v = value;
-    while (true) {
-        var byte: u8 = @truncate(v & 0x7f);
+    var i: usize = 0;
+    while (v >= 0x80) : (i += 1) {
+        buf[i] = @as(u8, @truncate(v)) | 0x80;
         v >>= 7;
-        if (v != 0) byte |= 0x80;
-        try list.append(allocator, byte);
-        if (v == 0) break;
     }
+    buf[i] = @truncate(v);
+    return i + 1;
 }
 
-pub fn appendVarintFieldUnmanaged(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged(u8), tag: u32, value: u64) !void {
-    try appendVarintUnmanaged(allocator, list, fieldKey(tag, .varint));
-    try appendVarintUnmanaged(allocator, list, value);
-}
+/// Writer that appends to an `std.ArrayList(u8)`.
+pub const ListWriter = struct {
+    list: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
 
-pub fn appendLengthDelimitedFieldUnmanaged(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged(u8), tag: u32, payload: []const u8) !void {
-    try appendVarintUnmanaged(allocator, list, fieldKey(tag, .length_delimited));
-    try appendVarintUnmanaged(allocator, list, payload.len);
-    try list.appendSlice(allocator, payload);
-}
+    pub fn append(self: ListWriter, b: u8) std.mem.Allocator.Error!void {
+        try self.list.append(self.allocator, b);
+    }
 
+    pub fn appendSlice(self: ListWriter, s: []const u8) std.mem.Allocator.Error!void {
+        try self.list.appendSlice(self.allocator, s);
+    }
+};
+
+/// Writer into a fixed buffer.
 pub const SliceWriter = struct {
     buf: []u8,
     pos: usize = 0,
@@ -305,26 +293,33 @@ pub const SliceWriter = struct {
     }
 
     pub fn appendSlice(self: *SliceWriter, s: []const u8) error{BufferTooSmall}!void {
-        const end = self.pos + s.len;
-        if (end > self.buf.len) return error.BufferTooSmall;
-        @memcpy(self.buf[self.pos..end], s);
-        self.pos = end;
+        if (s.len > self.buf.len - self.pos) return error.BufferTooSmall;
+        @memcpy(self.buf[self.pos..][0..s.len], s);
+        self.pos += s.len;
     }
 };
 
+/// Append `value` as a varint. `writer` is a `ListWriter`, a `*SliceWriter`
+/// or anything else with `append(u8)` and `appendSlice([]const u8)`.
 pub fn appendVarint(writer: anytype, value: u64) !void {
-    var v = value;
-    while (true) {
-        var byte: u8 = @truncate(v & 0x7f);
-        v >>= 7;
-        if (v != 0) byte |= 0x80;
-        try writer.append(byte);
-        if (v == 0) break;
-    }
+    var buf: [max_varint_len]u8 = undefined;
+    try writer.appendSlice(buf[0..writeVarint(&buf, value)]);
+}
+
+pub fn appendVarintField(writer: anytype, tag: u32, value: u64) !void {
+    try appendVarint(writer, fieldKey(tag, .varint));
+    try appendVarint(writer, value);
 }
 
 pub fn appendLengthDelimitedField(writer: anytype, tag: u32, payload: []const u8) !void {
     try appendVarint(writer, fieldKey(tag, .length_delimited));
     try appendVarint(writer, payload.len);
     try writer.appendSlice(payload);
+}
+
+/// Append a packed `repeated uint32` field.
+pub fn appendPackedUInt32Field(writer: anytype, tag: u32, values: []const u32) !void {
+    try appendVarint(writer, fieldKey(tag, .length_delimited));
+    try appendVarint(writer, packedUInt32SerializedLen(values));
+    for (values) |v| try appendVarint(writer, v);
 }

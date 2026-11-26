@@ -17,4 +17,3 @@ test "point" {
     try std.testing.expect(!std.meta.eql(p1, p2));
     try std.testing.expect(std.meta.eql(p1, p3));
 }
-

@@ -1,4 +1,5 @@
-//! Contains the classes and functions to build vector tiles.
+//! Vector tile builders. They all allocate with the allocator passed to
+//! `TileBuilder.init`.
 
 const std = @import("std");
 const types = @import("types.zig");
@@ -10,7 +11,8 @@ const feature_mod = @import("feature.zig");
 const property_mod = @import("property.zig");
 const property_value_mod = @import("property_value.zig");
 const encoded_value_mod = @import("encoded_property_value.zig");
-const ByteList = std.array_list.Managed(u8);
+const property_mapper_mod = @import("property_mapper.zig");
+const geometry_mod = @import("geometry.zig");
 
 pub const GeomType = types.GeomType;
 pub const Point = types.Point;
@@ -22,20 +24,25 @@ pub const Feature = feature_mod.Feature;
 pub const Property = property_mod.Property;
 pub const PropertyValue = property_value_mod.PropertyValue;
 pub const EncodedPropertyValue = encoded_value_mod.EncodedPropertyValue;
+pub const PropertyMapper = property_mapper_mod.PropertyMapper;
 
 const LayerBuilderImpl = impl.LayerBuilderImpl;
+const commandMoveTo = geometry_mod.commandMoveTo;
+const commandLineTo = geometry_mod.commandLineTo;
+const commandClosePath = geometry_mod.commandClosePath;
+
+/// Geometries hold at most 2^29 - 1 points per command (spec 4.3.1).
+const max_points: u32 = (1 << 29) - 1;
 
 const LayerEntry = union(enum) {
     existing: []const u8,
     built: *LayerBuilderImpl,
 };
 
-/// Used to build vector tiles. Whenever you are building a new vector
-/// tile, start with an object of this class and add layers. After all
-/// the data is added, call `serialize()`
+/// Builds a vector tile: add layers, then call `serialize`.
 pub const TileBuilder = struct {
     allocator: std.mem.Allocator,
-    layers: std.ArrayListUnmanaged(LayerEntry) = .empty,
+    layers: std.ArrayList(LayerEntry) = .empty,
 
     pub fn init(allocator: std.mem.Allocator) TileBuilder {
         return .{ .allocator = allocator };
@@ -51,67 +58,67 @@ pub const TileBuilder = struct {
         self.layers.deinit(self.allocator);
     }
 
+    /// Add an already-encoded layer message. `data` is not copied and must
+    /// stay valid until the tile is serialized.
     pub fn addExistingLayerData(self: *TileBuilder, data: []const u8) !void {
         try self.layers.append(self.allocator, .{ .existing = data });
     }
 
-    /// Add a new layer to the vector tile based on an existing layer.
+    /// Add an existing layer unchanged. Its data is not copied and must stay
+    /// valid until the tile is serialized.
     pub fn addExistingLayer(self: *TileBuilder, layer: Layer) !void {
         try self.addExistingLayerData(layer.data orelse return error.InvalidLayer);
     }
 
     pub fn createLayer(self: *TileBuilder, name: []const u8, version: u32, extent: u32) !LayerBuilder {
         const layer = try LayerBuilderImpl.init(self.allocator, name, version, extent);
+        errdefer layer.deinit();
         try self.layers.append(self.allocator, .{ .built = layer });
         return .{ .layer = layer };
     }
 
+    /// Create an empty layer with the name, version and extent of `layer`.
     pub fn createLayerFromExisting(self: *TileBuilder, layer: Layer) !LayerBuilder {
-        var lb = try self.createLayer(layer.name(), layer.version(), layer.extent());
-        // Preserve key/value tables so features can be copied by index.
-        try lb.layer.importTablesFromLayerData(layer.data orelse return error.InvalidLayer);
-        return lb;
+        if (!layer.valid()) return error.InvalidLayer;
+        return self.createLayer(layer.name(), layer.version(), layer.extent());
     }
 
-    /// Append encoded vector tile bytes to `out` (existing contents are preserved).
-    /// Matches C++ `tile_builder::serialize(TBuffer&)`: estimates output size then appends layers.
-    pub fn serializeAppend(self: *const TileBuilder, allocator: std.mem.Allocator, out: *ByteList) !void {
-        _ = allocator;
+    /// Append the encoded vector tile to `out`, keeping its existing contents.
+    pub fn serializeAppend(self: *const TileBuilder, allocator: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
         var estimated: usize = 0;
         for (self.layers.items) |entry| {
-            switch (entry) {
-                .existing => |bytes| estimated += bytes.len + 8,
-                .built => |layer| estimated += layer.estimatedSize(),
-            }
+            estimated += switch (entry) {
+                .existing => |bytes| bytes.len + 1 + pbf.max_varint_len,
+                .built => |layer| layer.estimatedSize(),
+            };
         }
-        try out.ensureUnusedCapacity(estimated);
-
-        for (self.layers.items) |entry| {
-            switch (entry) {
-                .existing => |bytes| try pbf.appendLengthDelimitedField(out, mvt.Tile.layers, bytes),
-                .built => |layer| try layer.appendTileLayerMessage(out),
-            }
-        }
+        try out.ensureUnusedCapacity(allocator, estimated);
+        try self.writeTo(pbf.ListWriter{ .list = out, .allocator = allocator });
     }
 
+    /// Return the encoded vector tile, owned by the caller.
     pub fn serialize(self: *const TileBuilder, allocator: std.mem.Allocator) ![]u8 {
-        var out = ByteList.init(allocator);
-        errdefer out.deinit();
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(allocator);
         try self.serializeAppend(allocator, &out);
-        return out.toOwnedSlice();
+        return out.toOwnedSlice(allocator);
     }
 
-    /// Write the encoded tile into `buf` without allocating. Returns the number of bytes written.
-    pub fn serializeBounded(self: *const TileBuilder, allocator: std.mem.Allocator, buf: []u8) !usize {
-        _ = allocator;
+    /// Write the encoded tile into `buf` without allocating. Returns the
+    /// number of bytes written, or `error.BufferTooSmall`.
+    pub fn serializeBounded(self: *const TileBuilder, buf: []u8) !usize {
         var w = pbf.SliceWriter{ .buf = buf };
+        try self.writeTo(&w);
+        return w.pos;
+    }
+
+    fn writeTo(self: *const TileBuilder, w: anytype) !void {
         for (self.layers.items) |entry| {
             switch (entry) {
-                .existing => |bytes| try pbf.appendLengthDelimitedField(&w, mvt.Tile.layers, bytes),
-                .built => |layer| try impl.appendBuiltLayerVectored(&w, layer),
+                .existing => |bytes| try pbf.appendLengthDelimitedField(w, mvt.Tile.layers, bytes),
+                .built => |layer| try layer.appendTo(w),
             }
         }
-        return w.pos;
     }
 };
 
@@ -143,127 +150,189 @@ pub const LayerBuilder = struct {
         return self.layer.addValue(value.data());
     }
 
+    /// Copy a feature's id, geometry and properties (by content) from any
+    /// layer. To copy many features, load the source layer's tables first,
+    /// or use a `GeometryFeatureBuilder` with `copyPropertiesMapped`.
     pub fn addFeature(self: *LayerBuilder, feature: Feature) !void {
         var fb = GeometryFeatureBuilder.init(self);
-        defer fb.deinit(self.layer.allocator);
-        if (feature.hasId()) try fb.setId(feature.id());
+        defer fb.deinit();
+        try fb.copyId(feature);
         try fb.setGeometry(feature.geometry());
-        var feature_copy = feature;
-        // This layer builder is typically created via `createLayerFromExisting()`, which imports
-        // the source layer's key/value tables. In that common case, we can copy property indexes
-        // directly without resolving key/value bytes.
-        while (try feature_copy.nextPropertyIndexes()) |idxs| {
-            try fb.addPropertyIndexes(idxs);
-        }
+        try fb.copyProperties(feature);
         try fb.commit();
     }
 };
 
 const PendingGeometry = union(enum) {
-    encoded_u32: std.ArrayListUnmanaged(u32),
-    raw_bytes: []const u8,
+    commands: std.ArrayList(u32),
+    /// Borrowed from the caller of `GeometryFeatureBuilder.setGeometry`.
+    encoded: []const u8,
 };
 
-/// Explicit state machine for feature builder.
+/// Lifecycle of a feature builder.
 const FeatureLifecycle = enum { building, committed, rolled_back };
 
+/// State and logic shared by all feature builders. Nothing is written to
+/// the layer before `commit`, so `rollback` only has to drop this state.
 const FeatureBuilderCommon = struct {
     layer: *LayerBuilderImpl,
     feature_type: GeomType,
-    has_id: bool = false,
-    id_value: u64 = 0,
-    tags: std.ArrayListUnmanaged(u32) = .empty,
+    id: ?u64 = null,
+    tags: std.ArrayList(u32) = .empty,
     geometry: ?PendingGeometry = null,
     lifecycle: FeatureLifecycle = .building,
+    /// Points still expected by the geometry part being built.
+    remaining: u32 = 0,
+    /// Last point written, which the next point is delta-encoded against.
+    cursor: Point = .{},
 
-    fn resetGeometryAndTags(self: *FeatureBuilderCommon, allocator: std.mem.Allocator) void {
-        self.tags.deinit(allocator);
-        self.tags = .empty;
-        if (self.geometry) |*g| {
-            switch (g.*) {
-                .encoded_u32 => |*arr| arr.deinit(allocator),
-                .raw_bytes => {},
-            }
-            self.geometry = null;
-        }
+    fn allocator(self: *const FeatureBuilderCommon) std.mem.Allocator {
+        return self.layer.allocator;
     }
 
-    fn deinit(self: *FeatureBuilderCommon, allocator: std.mem.Allocator) void {
-        self.resetGeometryAndTags(allocator);
+    fn reset(self: *FeatureBuilderCommon) void {
+        self.tags.deinit(self.allocator());
+        self.tags = .empty;
+        if (self.geometry) |*g| switch (g.*) {
+            .commands => |*list| list.deinit(self.allocator()),
+            .encoded => {},
+        };
+        self.geometry = null;
+        self.id = null;
+        self.remaining = 0;
+        self.cursor = .{};
+    }
+
+    fn deinit(self: *FeatureBuilderCommon) void {
+        self.reset();
         self.* = undefined;
     }
 
-    fn setId(self: *FeatureBuilderCommon, id: u64) !void {
+    fn checkBuilding(self: *const FeatureBuilderCommon) !void {
         if (self.lifecycle != .building) return error.FeatureBuilderFinalized;
+    }
+
+    fn setId(self: *FeatureBuilderCommon, id: u64) !void {
+        try self.checkBuilding();
         if (self.geometry != null) return error.InvalidBuilderState;
         if (self.tags.items.len != 0) return error.InvalidBuilderState;
-        self.has_id = true;
-        self.id_value = id;
+        self.id = id;
     }
 
-    fn ensureGeometryEncoded(self: *FeatureBuilderCommon) !*std.ArrayListUnmanaged(u32) {
-        if (self.lifecycle != .building) return error.FeatureBuilderFinalized;
-        if (self.geometry == null) {
-            self.geometry = .{ .encoded_u32 = .empty };
-        }
-        if (self.geometry.? != .encoded_u32) return error.GeometryAlreadySet;
-        return &self.geometry.?.encoded_u32;
+    fn copyId(self: *FeatureBuilderCommon, feature: Feature) !void {
+        if (feature.hasId()) try self.setId(feature.id());
     }
 
-    fn ensureProperty(self: *FeatureBuilderCommon, allocator: std.mem.Allocator, key: anytype, value: anytype) !void {
-        if (self.lifecycle != .building) return error.FeatureBuilderFinalized;
+    /// Return the command list, creating it if needed. Geometry has to be
+    /// complete before properties are added.
+    fn commands(self: *FeatureBuilderCommon) !*std.ArrayList(u32) {
+        try self.checkBuilding();
+        if (self.tags.items.len != 0) return error.InvalidBuilderState;
+        if (self.geometry == null) self.geometry = .{ .commands = .empty };
+        return switch (self.geometry.?) {
+            .commands => |*list| list,
+            .encoded => error.GeometryAlreadySet,
+        };
+    }
+
+    /// Append `ints` to the geometry, all or nothing.
+    fn appendCommands(self: *FeatureBuilderCommon, ints: []const u32) !void {
+        const list = try self.commands();
+        list.appendSlice(self.allocator(), ints) catch |err| {
+            // Don't leave an empty geometry behind, so the call can be retried.
+            if (list.items.len == 0) self.geometry = null;
+            return err;
+        };
+    }
+
+    /// Append `point`, delta-encoded against the cursor, after `prefix` and
+    /// before `suffix`. Coordinates wrap like in the decoder, so any pair of
+    /// i32 points round-trips.
+    fn appendPoint(self: *FeatureBuilderCommon, prefix: []const u32, point: Point, suffix: []const u32) !void {
+        var buf: [4]u32 = undefined;
+        @memcpy(buf[0..prefix.len], prefix);
+        buf[prefix.len] = pbf.encodeZigZag32(point.x -% self.cursor.x);
+        buf[prefix.len + 1] = pbf.encodeZigZag32(point.y -% self.cursor.y);
+        const n = prefix.len + 2 + suffix.len;
+        @memcpy(buf[prefix.len + 2 .. n], suffix);
+        try self.appendCommands(buf[0..n]);
+        self.cursor = point;
+    }
+
+    /// Check that a geometry part (multipoint, linestring or ring) of
+    /// `count` points can start now.
+    fn checkPart(self: *FeatureBuilderCommon, count: u32, min_count: u32) !void {
+        if (count < min_count or count > max_points) return error.InvalidGeometryCount;
+        if (self.remaining != 0) return error.IncompleteGeometry;
+        _ = try self.commands();
+    }
+
+    fn checkCanAddProperty(self: *const FeatureBuilderCommon) !void {
+        if (self.remaining != 0) return error.IncompleteGeometry;
+        try self.checkBuilding();
         if (self.geometry == null) return error.GeometryNotSet;
+    }
 
+    fn addTag(self: *FeatureBuilderCommon, key_index: IndexValue, value_index: IndexValue) !void {
+        try self.tags.appendSlice(self.allocator(), &.{ key_index.value(), value_index.value() });
+    }
+
+    fn addProperty(self: *FeatureBuilderCommon, key: anytype, value: anytype) !void {
+        try self.checkCanAddProperty();
+        // Check everything that can be wrong with the arguments before
+        // adding anything to the layer, so that only an allocation failure
+        // can leave an orphaned key or value behind.
+        try self.tags.ensureUnusedCapacity(self.allocator(), 2);
+        if (@TypeOf(key) == IndexValue) try checkIndex(key, self.layer.numKeys());
+        if (@TypeOf(value) == IndexValue) try checkIndex(value, self.layer.numValues());
+        const value_index = try resolveValue(self.layer, value);
         const key_index = try resolveKey(self.layer, key);
-        const value_index = try resolveValue(self.layer, allocator, value);
-        try self.tags.append(allocator, key_index.value());
-        try self.tags.append(allocator, value_index.value());
+        self.tags.appendSliceAssumeCapacity(&.{ key_index.value(), value_index.value() });
     }
 
-    fn ensurePropertyObject(self: *FeatureBuilderCommon, allocator: std.mem.Allocator, prop: Property) !void {
+    fn addPropertyObject(self: *FeatureBuilderCommon, prop: Property) !void {
         if (!prop.valid()) return error.InvalidProperty;
-        try self.ensureProperty(allocator, prop.key(), prop.value());
+        try self.addProperty(prop.key(), prop.value());
     }
 
-    fn ensurePropertyIndexes(self: *FeatureBuilderCommon, allocator: std.mem.Allocator, idxs: IndexValuePair) !void {
+    fn addPropertyIndexes(self: *FeatureBuilderCommon, idxs: IndexValuePair) !void {
+        try self.checkCanAddProperty();
         if (!idxs.valid()) return error.InvalidIndexPair;
-        if (self.lifecycle != .building) return error.FeatureBuilderFinalized;
-        if (self.geometry == null) return error.GeometryNotSet;
-        try self.tags.append(allocator, idxs.key().value());
-        try self.tags.append(allocator, idxs.value().value());
+        try checkIndex(idxs.key(), self.layer.numKeys());
+        try checkIndex(idxs.value(), self.layer.numValues());
+        try self.addTag(idxs.key(), idxs.value());
     }
 
-    /// Matches C++ `feature_builder::rollback()`: no-op if already committed or rolled back.
-    fn rollback(self: *FeatureBuilderCommon, allocator: std.mem.Allocator) void {
+    fn copyProperties(self: *FeatureBuilderCommon, feature: Feature) !void {
+        var f = feature;
+        f.resetProperty();
+        while (try f.nextProperty()) |prop| try self.addPropertyObject(prop);
+    }
+
+    fn copyPropertiesMapped(self: *FeatureBuilderCommon, feature: Feature, mapper: *PropertyMapper) !void {
+        var f = feature;
+        f.resetProperty();
+        while (try f.nextPropertyIndexes()) |idxs| try self.addPropertyIndexes(try mapper.map(idxs));
+    }
+
+    /// A no-op if already committed or rolled back.
+    fn rollback(self: *FeatureBuilderCommon) void {
         if (self.lifecycle != .building) return;
-        self.resetGeometryAndTags(allocator);
-        self.has_id = false;
-        self.id_value = 0;
+        self.reset();
         self.lifecycle = .rolled_back;
     }
 
-    fn commit(self: *FeatureBuilderCommon, allocator: std.mem.Allocator) !void {
+    /// Write the feature to the layer. A no-op if already committed or
+    /// rolled back. On error the builder is unchanged and can be retried
+    /// or rolled back.
+    fn commit(self: *FeatureBuilderCommon) !void {
         if (self.lifecycle != .building) return;
-        if (self.geometry == null) return error.GeometryNotSet;
-
-        const geom = self.geometry.?;
-        const geometry_payload: []const u8 = switch (geom) {
-            .encoded_u32 => |arr| try encodePackedU32(allocator, arr.items),
-            .raw_bytes => |bytes| bytes,
-        };
-        defer switch (geom) {
-            .encoded_u32 => allocator.free(geometry_payload),
-            .raw_bytes => {},
-        };
-
-        try self.layer.appendFeatureMessageStreaming(
-            allocator,
-            self.has_id,
-            self.id_value,
-            self.feature_type,
-            geometry_payload,
-            self.tags.items,
-        );
+        if (self.remaining != 0) return error.IncompleteGeometry;
+        const geometry = self.geometry orelse return error.GeometryNotSet;
+        try self.layer.appendFeature(self.id, self.feature_type, switch (geometry) {
+            .commands => |list| .{ .commands = list.items },
+            .encoded => |bytes| .{ .encoded = bytes },
+        }, self.tags.items);
         self.lifecycle = .committed;
     }
 };
@@ -271,21 +340,13 @@ const FeatureBuilderCommon = struct {
 /// Builder for point features.
 pub const PointFeatureBuilder = struct {
     common: FeatureBuilderCommon,
-    cursor: Point = .{},
-    remaining: u32 = 0,
-    used_single: bool = false,
 
     pub fn init(layer: *LayerBuilder) PointFeatureBuilder {
-        return .{
-            .common = .{
-                .layer = layer.layer,
-                .feature_type = .POINT,
-            },
-        };
+        return .{ .common = .{ .layer = layer.layer, .feature_type = .POINT } };
     }
 
-    pub fn deinit(self: *PointFeatureBuilder, allocator: std.mem.Allocator) void {
-        self.common.deinit(allocator);
+    pub fn deinit(self: *PointFeatureBuilder) void {
+        self.common.deinit();
     }
 
     pub fn setId(self: *PointFeatureBuilder, id: u64) !void {
@@ -293,243 +354,237 @@ pub const PointFeatureBuilder = struct {
     }
 
     pub fn copyId(self: *PointFeatureBuilder, feature: Feature) !void {
-        if (feature.hasId()) try self.setId(feature.id());
+        try self.common.copyId(feature);
     }
 
-    pub fn copyProperties(self: *PointFeatureBuilder, allocator: std.mem.Allocator, feature: *Feature) !void {
-        feature.resetProperty();
-        // Prefer copying by index to avoid repeatedly resolving key/value bytes.
-        while (try feature.nextPropertyIndexes()) |idxs| {
-            try self.addPropertyIndexes(allocator, idxs);
-        }
+    /// Add a single point. Can only be called once, instead of `addPoints`.
+    pub fn addPoint(self: *PointFeatureBuilder, point: Point) !void {
+        try self.common.checkBuilding();
+        if (self.common.geometry != null) return error.InvalidBuilderState;
+        try self.common.appendPoint(&.{commandMoveTo(1)}, point, &.{});
     }
 
-    /// Same role as C++ `copy_properties(feature, mapper)`.
-    pub fn copyPropertiesMapped(self: *PointFeatureBuilder, allocator: std.mem.Allocator, feature: *Feature, mapper: anytype) !void {
-        feature.resetProperty();
-        while (try feature.nextPropertyIndexes()) |idxs| {
-            const mapped = try mapper.map(idxs);
-            try self.addPropertyIndexes(allocator, mapped);
-        }
+    /// Start a multipoint of `count` points, set with `setPoint`. Can only
+    /// be called once, instead of `addPoint`.
+    pub fn addPoints(self: *PointFeatureBuilder, count: u32) !void {
+        try self.common.checkBuilding();
+        if (self.common.geometry != null) return error.InvalidBuilderState;
+        try self.common.checkPart(count, 1);
+        try self.common.appendCommands(&.{commandMoveTo(count)});
+        self.common.remaining = count;
     }
 
-    pub fn addPropertyIndexes(self: *PointFeatureBuilder, allocator: std.mem.Allocator, idxs: IndexValuePair) !void {
-        if (self.remaining != 0) return error.IncompleteGeometry;
-        try self.common.ensurePropertyIndexes(allocator, idxs);
+    pub fn setPoint(self: *PointFeatureBuilder, point: Point) !void {
+        if (self.common.remaining == 0) return error.InvalidBuilderState;
+        try self.common.appendPoint(&.{}, point, &.{});
+        self.common.remaining -= 1;
     }
 
-    pub fn rollback(self: *PointFeatureBuilder, allocator: std.mem.Allocator) void {
-        self.common.rollback(allocator);
-        self.cursor = .{};
-        self.remaining = 0;
-        self.used_single = false;
+    /// Add a multipoint of `points`.
+    pub fn addPointsFromContainer(self: *PointFeatureBuilder, points: []const Point) !void {
+        try self.addPoints(try pointCount(points.len));
+        for (points) |pt| try self.setPoint(pt);
     }
 
-    /// Matches C++ `add_points_from_container`: throws if `points.len >= 2^29`.
-    pub fn addPointsFromContainer(self: *PointFeatureBuilder, allocator: std.mem.Allocator, points: []const Point) !void {
-        if (points.len >= (@as(usize, 1) << 29)) return error.InvalidGeometryCount;
-        try self.addPoints(allocator, @intCast(points.len));
-        for (points) |pt| {
-            try self.setPoint(allocator, pt);
-        }
+    pub fn addProperty(self: *PointFeatureBuilder, key: anytype, value: anytype) !void {
+        try self.common.addProperty(key, value);
     }
 
-    pub fn addPoint(self: *PointFeatureBuilder, allocator: std.mem.Allocator, point: Point) !void {
-        if (self.used_single or self.remaining > 0) return error.InvalidBuilderState;
-        var geom = try self.common.ensureGeometryEncoded();
-        try geom.append(allocator, commandMoveTo(1));
-        try geom.append(allocator, encodeZigZag32(point.x - self.cursor.x));
-        try geom.append(allocator, encodeZigZag32(point.y - self.cursor.y));
-        self.cursor = point;
-        self.used_single = true;
+    pub fn addPropertyObject(self: *PointFeatureBuilder, prop: Property) !void {
+        try self.common.addPropertyObject(prop);
     }
 
-    pub fn addPoints(self: *PointFeatureBuilder, allocator: std.mem.Allocator, count: u32) !void {
-        if (count == 0 or count >= (1 << 29)) return error.InvalidGeometryCount;
-        if (self.used_single or self.remaining > 0) return error.InvalidBuilderState;
-        var geom = try self.common.ensureGeometryEncoded();
-        try geom.append(allocator, commandMoveTo(count));
-        self.remaining = count;
+    pub fn addPropertyIndexes(self: *PointFeatureBuilder, idxs: IndexValuePair) !void {
+        try self.common.addPropertyIndexes(idxs);
     }
 
-    pub fn setPoint(self: *PointFeatureBuilder, allocator: std.mem.Allocator, point: Point) !void {
-        if (self.remaining == 0) return error.InvalidBuilderState;
-        var geom = try self.common.ensureGeometryEncoded();
-        self.remaining -= 1;
-        try geom.append(allocator, encodeZigZag32(point.x - self.cursor.x));
-        try geom.append(allocator, encodeZigZag32(point.y - self.cursor.y));
-        self.cursor = point;
+    /// See `LayerBuilder.addFeature` about performance.
+    pub fn copyProperties(self: *PointFeatureBuilder, feature: Feature) !void {
+        try self.common.copyProperties(feature);
     }
 
-    pub fn addProperty(self: *PointFeatureBuilder, allocator: std.mem.Allocator, key: anytype, value: anytype) !void {
-        if (self.remaining != 0) return error.IncompleteGeometry;
-        try self.common.ensureProperty(allocator, key, value);
+    /// Copy the properties of `feature` through `mapper`, without tables.
+    pub fn copyPropertiesMapped(self: *PointFeatureBuilder, feature: Feature, mapper: *PropertyMapper) !void {
+        try self.common.copyPropertiesMapped(feature, mapper);
     }
 
-    pub fn addPropertyObject(self: *PointFeatureBuilder, allocator: std.mem.Allocator, prop: Property) !void {
-        if (self.remaining != 0) return error.IncompleteGeometry;
-        try self.common.ensurePropertyObject(allocator, prop);
+    pub fn rollback(self: *PointFeatureBuilder) void {
+        self.common.rollback();
     }
 
-    pub fn commit(self: *PointFeatureBuilder, allocator: std.mem.Allocator) !void {
-        if (self.remaining != 0) return error.IncompleteGeometry;
-        try self.common.commit(allocator);
+    pub fn commit(self: *PointFeatureBuilder) !void {
+        try self.common.commit();
     }
 };
 
 /// Builder for linestring features.
 pub const LinestringFeatureBuilder = struct {
     common: FeatureBuilderCommon,
-    cursor: Point = .{},
-    remaining: u32 = 0,
     start_line: bool = false,
 
     pub fn init(layer: *LayerBuilder) LinestringFeatureBuilder {
-        return .{
-            .common = .{
-                .layer = layer.layer,
-                .feature_type = .LINESTRING,
-            },
-        };
+        return .{ .common = .{ .layer = layer.layer, .feature_type = .LINESTRING } };
     }
 
-    pub fn deinit(self: *LinestringFeatureBuilder, allocator: std.mem.Allocator) void {
-        self.common.deinit(allocator);
+    pub fn deinit(self: *LinestringFeatureBuilder) void {
+        self.common.deinit();
     }
 
     pub fn setId(self: *LinestringFeatureBuilder, id: u64) !void {
         try self.common.setId(id);
     }
 
-    pub fn rollback(self: *LinestringFeatureBuilder, allocator: std.mem.Allocator) void {
-        self.common.rollback(allocator);
-        self.cursor = .{};
-        self.remaining = 0;
-        self.start_line = false;
+    pub fn copyId(self: *LinestringFeatureBuilder, feature: Feature) !void {
+        try self.common.copyId(feature);
     }
 
+    /// Start a linestring of `count` points, set with `setPoint`.
     pub fn addLinestring(self: *LinestringFeatureBuilder, count: u32) !void {
-        if (count <= 1 or count >= (1 << 29)) return error.InvalidGeometryCount;
-        if (self.remaining != 0) return error.IncompleteGeometry;
-        _ = try self.common.ensureGeometryEncoded();
-        self.remaining = count;
+        try self.common.checkPart(count, 2);
+        self.common.remaining = count;
         self.start_line = true;
     }
 
-    pub fn setPoint(self: *LinestringFeatureBuilder, allocator: std.mem.Allocator, point: Point) !void {
-        if (self.remaining == 0) return error.InvalidBuilderState;
-        var geom = try self.common.ensureGeometryEncoded();
-        self.remaining -= 1;
-
+    pub fn setPoint(self: *LinestringFeatureBuilder, point: Point) !void {
+        const c = &self.common;
+        if (c.remaining == 0) return error.InvalidBuilderState;
         if (self.start_line) {
-            try geom.append(allocator, commandMoveTo(1));
-            try geom.append(allocator, encodeZigZag32(point.x - self.cursor.x));
-            try geom.append(allocator, encodeZigZag32(point.y - self.cursor.y));
-            try geom.append(allocator, commandLineTo(self.remaining));
+            try c.appendPoint(&.{commandMoveTo(1)}, point, &.{commandLineTo(c.remaining - 1)});
             self.start_line = false;
         } else {
-            if (point.x == self.cursor.x and point.y == self.cursor.y) return error.ZeroLengthSegment;
-            try geom.append(allocator, encodeZigZag32(point.x - self.cursor.x));
-            try geom.append(allocator, encodeZigZag32(point.y - self.cursor.y));
+            if (point.x == c.cursor.x and point.y == c.cursor.y) return error.ZeroLengthSegment;
+            try c.appendPoint(&.{}, point, &.{});
         }
-        self.cursor = point;
+        c.remaining -= 1;
     }
 
-    pub fn addProperty(self: *LinestringFeatureBuilder, allocator: std.mem.Allocator, key: anytype, value: anytype) !void {
-        if (self.remaining != 0) return error.IncompleteGeometry;
-        try self.common.ensureProperty(allocator, key, value);
+    /// Add a linestring of `points`.
+    pub fn addLinestringFromContainer(self: *LinestringFeatureBuilder, points: []const Point) !void {
+        try self.addLinestring(try pointCount(points.len));
+        for (points) |pt| try self.setPoint(pt);
     }
 
-    pub fn commit(self: *LinestringFeatureBuilder, allocator: std.mem.Allocator) !void {
-        if (self.remaining != 0) return error.IncompleteGeometry;
-        try self.common.commit(allocator);
+    pub fn addProperty(self: *LinestringFeatureBuilder, key: anytype, value: anytype) !void {
+        try self.common.addProperty(key, value);
+    }
+
+    pub fn addPropertyObject(self: *LinestringFeatureBuilder, prop: Property) !void {
+        try self.common.addPropertyObject(prop);
+    }
+
+    pub fn addPropertyIndexes(self: *LinestringFeatureBuilder, idxs: IndexValuePair) !void {
+        try self.common.addPropertyIndexes(idxs);
+    }
+
+    /// See `LayerBuilder.addFeature` about performance.
+    pub fn copyProperties(self: *LinestringFeatureBuilder, feature: Feature) !void {
+        try self.common.copyProperties(feature);
+    }
+
+    pub fn copyPropertiesMapped(self: *LinestringFeatureBuilder, feature: Feature, mapper: *PropertyMapper) !void {
+        try self.common.copyPropertiesMapped(feature, mapper);
+    }
+
+    pub fn rollback(self: *LinestringFeatureBuilder) void {
+        self.common.rollback();
+        self.start_line = false;
+    }
+
+    pub fn commit(self: *LinestringFeatureBuilder) !void {
+        try self.common.commit();
     }
 };
 
 /// Builder for polygon features.
 pub const PolygonFeatureBuilder = struct {
     common: FeatureBuilderCommon,
-    cursor: Point = .{},
     first: Point = .{},
-    remaining: u32 = 0,
     start_ring: bool = false,
 
     pub fn init(layer: *LayerBuilder) PolygonFeatureBuilder {
-        return .{
-            .common = .{
-                .layer = layer.layer,
-                .feature_type = .POLYGON,
-            },
-        };
+        return .{ .common = .{ .layer = layer.layer, .feature_type = .POLYGON } };
     }
 
-    pub fn deinit(self: *PolygonFeatureBuilder, allocator: std.mem.Allocator) void {
-        self.common.deinit(allocator);
+    pub fn deinit(self: *PolygonFeatureBuilder) void {
+        self.common.deinit();
     }
 
     pub fn setId(self: *PolygonFeatureBuilder, id: u64) !void {
         try self.common.setId(id);
     }
 
-    pub fn rollback(self: *PolygonFeatureBuilder, allocator: std.mem.Allocator) void {
-        self.common.rollback(allocator);
-        self.cursor = .{};
-        self.first = .{};
-        self.remaining = 0;
-        self.start_ring = false;
+    pub fn copyId(self: *PolygonFeatureBuilder, feature: Feature) !void {
+        try self.common.copyId(feature);
     }
 
+    /// Start a ring of `count` points, set with `setPoint`. The last point
+    /// must equal the first; alternatively end the ring with `closeRing`.
     pub fn addRing(self: *PolygonFeatureBuilder, count: u32) !void {
-        if (count <= 3 or count >= (1 << 29)) return error.InvalidGeometryCount;
-        if (self.remaining != 0) return error.IncompleteGeometry;
-        _ = try self.common.ensureGeometryEncoded();
-        self.remaining = count;
+        try self.common.checkPart(count, 4);
+        self.common.remaining = count;
         self.start_ring = true;
     }
 
-    pub fn setPoint(self: *PolygonFeatureBuilder, allocator: std.mem.Allocator, point: Point) !void {
-        if (self.remaining == 0) return error.InvalidBuilderState;
-        var geom = try self.common.ensureGeometryEncoded();
-        self.remaining -= 1;
-
+    pub fn setPoint(self: *PolygonFeatureBuilder, point: Point) !void {
+        const c = &self.common;
+        if (c.remaining == 0) return error.InvalidBuilderState;
         if (self.start_ring) {
+            try c.appendPoint(&.{commandMoveTo(1)}, point, &.{commandLineTo(c.remaining - 2)});
             self.first = point;
-            try geom.append(allocator, commandMoveTo(1));
-            try geom.append(allocator, encodeZigZag32(point.x - self.cursor.x));
-            try geom.append(allocator, encodeZigZag32(point.y - self.cursor.y));
-            try geom.append(allocator, commandLineTo(self.remaining - 1));
             self.start_ring = false;
-            self.cursor = point;
-            return;
-        }
-
-        if (self.remaining == 0) {
+        } else if (c.remaining == 1) {
+            // The closing point is not written; ClosePath returns to `first`.
             if (point.x != self.first.x or point.y != self.first.y) return error.UnclosedRing;
-            try geom.append(allocator, commandClosePath());
-            return;
+            try c.appendCommands(&.{commandClosePath()});
+        } else {
+            if (point.x == c.cursor.x and point.y == c.cursor.y) return error.ZeroLengthSegment;
+            try c.appendPoint(&.{}, point, &.{});
         }
-
-        if (point.x == self.cursor.x and point.y == self.cursor.y) return error.ZeroLengthSegment;
-        try geom.append(allocator, encodeZigZag32(point.x - self.cursor.x));
-        try geom.append(allocator, encodeZigZag32(point.y - self.cursor.y));
-        self.cursor = point;
+        c.remaining -= 1;
     }
 
-    pub fn closeRing(self: *PolygonFeatureBuilder, allocator: std.mem.Allocator) !void {
-        if (self.remaining != 1) return error.InvalidBuilderState;
-        var geom = try self.common.ensureGeometryEncoded();
-        self.remaining = 0;
-        try geom.append(allocator, commandClosePath());
+    /// Close the current ring instead of setting its last point.
+    pub fn closeRing(self: *PolygonFeatureBuilder) !void {
+        if (self.common.remaining != 1) return error.InvalidBuilderState;
+        try self.common.appendCommands(&.{commandClosePath()});
+        self.common.remaining = 0;
     }
 
-    pub fn addProperty(self: *PolygonFeatureBuilder, allocator: std.mem.Allocator, key: anytype, value: anytype) !void {
-        if (self.remaining != 0) return error.IncompleteGeometry;
-        try self.common.ensureProperty(allocator, key, value);
+    /// Add a ring of `points`; the last must equal the first.
+    pub fn addRingFromContainer(self: *PolygonFeatureBuilder, points: []const Point) !void {
+        try self.addRing(try pointCount(points.len));
+        for (points) |pt| try self.setPoint(pt);
     }
 
-    pub fn commit(self: *PolygonFeatureBuilder, allocator: std.mem.Allocator) !void {
-        if (self.remaining != 0) return error.IncompleteGeometry;
-        try self.common.commit(allocator);
+    pub fn addProperty(self: *PolygonFeatureBuilder, key: anytype, value: anytype) !void {
+        try self.common.addProperty(key, value);
+    }
+
+    pub fn addPropertyObject(self: *PolygonFeatureBuilder, prop: Property) !void {
+        try self.common.addPropertyObject(prop);
+    }
+
+    pub fn addPropertyIndexes(self: *PolygonFeatureBuilder, idxs: IndexValuePair) !void {
+        try self.common.addPropertyIndexes(idxs);
+    }
+
+    /// See `LayerBuilder.addFeature` about performance.
+    pub fn copyProperties(self: *PolygonFeatureBuilder, feature: Feature) !void {
+        try self.common.copyProperties(feature);
+    }
+
+    pub fn copyPropertiesMapped(self: *PolygonFeatureBuilder, feature: Feature, mapper: *PropertyMapper) !void {
+        try self.common.copyPropertiesMapped(feature, mapper);
+    }
+
+    pub fn rollback(self: *PolygonFeatureBuilder) void {
+        self.common.rollback();
+        self.first = .{};
+        self.start_ring = false;
+    }
+
+    pub fn commit(self: *PolygonFeatureBuilder) !void {
+        try self.common.commit();
     }
 };
 
@@ -538,16 +593,11 @@ pub const GeometryFeatureBuilder = struct {
     common: FeatureBuilderCommon,
 
     pub fn init(layer: *LayerBuilder) GeometryFeatureBuilder {
-        return .{
-            .common = .{
-                .layer = layer.layer,
-                .feature_type = .UNKNOWN,
-            },
-        };
+        return .{ .common = .{ .layer = layer.layer, .feature_type = .UNKNOWN } };
     }
 
-    pub fn deinit(self: *GeometryFeatureBuilder, allocator: std.mem.Allocator) void {
-        self.common.deinit(allocator);
+    pub fn deinit(self: *GeometryFeatureBuilder) void {
+        self.common.deinit();
     }
 
     pub fn setId(self: *GeometryFeatureBuilder, id: u64) !void {
@@ -555,148 +605,112 @@ pub const GeometryFeatureBuilder = struct {
     }
 
     pub fn copyId(self: *GeometryFeatureBuilder, feature: Feature) !void {
-        if (feature.hasId()) try self.setId(feature.id());
+        try self.common.copyId(feature);
     }
 
+    /// Set the encoded geometry. `geometry.data` is borrowed until `commit`.
     pub fn setGeometry(self: *GeometryFeatureBuilder, geometry: Geometry) !void {
+        try self.common.checkBuilding();
         if (self.common.geometry != null) return error.GeometryAlreadySet;
         self.common.feature_type = geometry.geom_type;
-        self.common.geometry = .{ .raw_bytes = geometry.data };
+        self.common.geometry = .{ .encoded = geometry.data };
     }
 
-    pub fn addProperty(self: *GeometryFeatureBuilder, allocator: std.mem.Allocator, key: anytype, value: anytype) !void {
-        try self.common.ensureProperty(allocator, key, value);
+    pub fn addProperty(self: *GeometryFeatureBuilder, key: anytype, value: anytype) !void {
+        try self.common.addProperty(key, value);
     }
 
     pub fn addPropertyObject(self: *GeometryFeatureBuilder, prop: Property) !void {
-        try self.common.ensurePropertyObject(self.common.layer.allocator, prop);
+        try self.common.addPropertyObject(prop);
     }
 
     pub fn addPropertyIndexes(self: *GeometryFeatureBuilder, idxs: IndexValuePair) !void {
-        try self.common.ensurePropertyIndexes(self.common.layer.allocator, idxs);
+        try self.common.addPropertyIndexes(idxs);
     }
 
-    pub fn copyProperties(self: *GeometryFeatureBuilder, feature: *Feature) !void {
-        feature.resetProperty();
-        // Prefer copying by index to avoid repeatedly resolving key/value bytes.
-        while (try feature.nextPropertyIndexes()) |idxs| {
-            try self.addPropertyIndexes(idxs);
-        }
+    /// See `LayerBuilder.addFeature` about performance.
+    pub fn copyProperties(self: *GeometryFeatureBuilder, feature: Feature) !void {
+        try self.common.copyProperties(feature);
     }
 
-    pub fn copyPropertiesMapped(self: *GeometryFeatureBuilder, feature: *Feature, mapper: anytype) !void {
-        feature.resetProperty();
-        while (try feature.nextPropertyIndexes()) |idxs| {
-            const mapped = try mapper.map(idxs);
-            try self.addPropertyIndexes(mapped);
-        }
+    pub fn copyPropertiesMapped(self: *GeometryFeatureBuilder, feature: Feature, mapper: *PropertyMapper) !void {
+        try self.common.copyPropertiesMapped(feature, mapper);
     }
 
-    pub fn rollback(self: *GeometryFeatureBuilder, allocator: std.mem.Allocator) void {
-        self.common.rollback(allocator);
+    pub fn rollback(self: *GeometryFeatureBuilder) void {
+        self.common.rollback();
     }
 
     pub fn commit(self: *GeometryFeatureBuilder) !void {
-        try self.common.commit(self.common.layer.allocator);
+        try self.common.commit();
     }
 };
 
-pub fn commandInteger(id: u32, count: u32) u32 {
-    return (id & 0x7) | (count << 3);
+fn pointCount(len: usize) !u32 {
+    if (len > max_points) return error.InvalidGeometryCount;
+    return @intCast(len);
 }
 
-pub fn commandMoveTo(count: u32) u32 {
-    return commandInteger(1, count);
+fn isBytes(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .pointer => |p| switch (p.size) {
+            .slice => p.child == u8,
+            .one => switch (@typeInfo(p.child)) {
+                .array => |arr| arr.child == u8,
+                else => false,
+            },
+            else => false,
+        },
+        else => false,
+    };
 }
 
-pub fn commandLineTo(count: u32) u32 {
-    return commandInteger(2, count);
+fn checkIndex(index: IndexValue, table_size: u32) !void {
+    if (!index.valid()) return error.InvalidIndexValue;
+    if (index.value() >= table_size) return error.IndexOutOfRange;
 }
 
-pub fn commandClosePath() u32 {
-    return commandInteger(7, 1);
-}
-
+/// Resolve a key to its index. Index arguments must have been checked.
 fn resolveKey(layer: *LayerBuilderImpl, key: anytype) !IndexValue {
     const T = @TypeOf(key);
     if (T == IndexValue) return key;
-    if (T == []const u8) return layer.addKey(key);
-    if (asBytes(key)) |bytes| return layer.addKey(bytes);
-    return error.UnsupportedKeyType;
+    if (comptime isBytes(T)) return layer.addKey(key);
+    @compileError("unsupported property key type " ++ @typeName(T) ++ "; expected a string or vtzero.IndexValue");
 }
 
-fn resolveValue(layer: *LayerBuilderImpl, allocator: std.mem.Allocator, value: anytype) !IndexValue {
+/// Resolve a value to its index. Index arguments must have been checked.
+fn resolveValue(layer: *LayerBuilderImpl, value: anytype) !IndexValue {
     const T = @TypeOf(value);
+    const enc = encoded_value_mod;
+    var buf: enc.ScalarBuffer = undefined;
+
     if (T == IndexValue) return value;
     if (T == PropertyValue) return layer.addValue(value.data orelse return error.InvalidPropertyValue);
     if (T == EncodedPropertyValue) return layer.addValue(value.data());
-    if (T == []const u8) {
-        var encoded = try EncodedPropertyValue.fromString(allocator, value);
-        defer encoded.deinit();
-        return layer.addValue(encoded.data());
-    }
-    if (asBytes(value)) |bytes| {
-        var encoded = try EncodedPropertyValue.fromString(allocator, bytes);
-        defer encoded.deinit();
-        return layer.addValue(encoded.data());
-    }
-    if (T == bool) {
-        var encoded = try EncodedPropertyValue.fromBool(allocator, value);
-        defer encoded.deinit();
-        return layer.addValue(encoded.data());
-    }
-    switch (@typeInfo(T)) {
-        .int => |i| {
-            if (i.signedness == .signed) {
-                var encoded = try EncodedPropertyValue.fromInt(allocator, @intCast(value));
-                defer encoded.deinit();
-                return layer.addValue(encoded.data());
-            }
-            var encoded = try EncodedPropertyValue.fromUInt(allocator, @intCast(value));
-            defer encoded.deinit();
-            return layer.addValue(encoded.data());
-        },
-        .float => {
-            if (T == f32) {
-                var encoded = try EncodedPropertyValue.fromFloat(allocator, value);
-                defer encoded.deinit();
-                return layer.addValue(encoded.data());
-            }
-            var encoded = try EncodedPropertyValue.fromDouble(allocator, @floatCast(value));
-            defer encoded.deinit();
-            return layer.addValue(encoded.data());
-        },
-        else => return error.UnsupportedValueType,
-    }
-}
-
-fn asBytes(value: anytype) ?[]const u8 {
-    const T = @TypeOf(value);
-    switch (@typeInfo(T)) {
-        .pointer => |p| {
-            if (p.size == .slice and p.child == u8) return value;
-            if (p.size == .one) {
-                switch (@typeInfo(p.child)) {
-                    .array => |arr| {
-                        if (arr.child != u8) return null;
-                        return value[0..arr.len];
-                    },
-                    else => {},
-                }
-            }
-        },
-        else => {},
-    }
-    return null;
-}
-
-fn encodePackedU32(allocator: std.mem.Allocator, values: []const u32) ![]u8 {
-    var out = ByteList.init(allocator);
-    errdefer out.deinit();
-    for (values) |v| try pbf.appendVarint(&out, v);
-    return out.toOwnedSlice();
-}
-
-fn encodeZigZag32(value: i32) u32 {
-    return (@as(u32, @bitCast(value)) << 1) ^ @as(u32, @bitCast(value >> 31));
+    if (comptime isBytes(T)) return layer.addStringValue(value);
+    return layer.addValue(switch (@typeInfo(T)) {
+        .bool => enc.encodeBool(&buf, value),
+        // Like an `int` literal in C++, an integer literal becomes an
+        // `int_value`, unless it only fits a `uint_value`.
+        .comptime_int => if (value <= std.math.maxInt(i64))
+            enc.encodeInt(&buf, value)
+        else
+            enc.encodeUInt(&buf, value),
+        .int => |info| if (info.bits > 64)
+            @compileError("property values hold at most 64-bit integers, got " ++ @typeName(T))
+        else if (info.signedness == .signed)
+            enc.encodeInt(&buf, value)
+        else
+            enc.encodeUInt(&buf, value),
+        .comptime_float => enc.encodeDouble(&buf, value),
+        .float => if (T == f32)
+            enc.encodeFloat(&buf, value)
+        else if (T == f64)
+            enc.encodeDouble(&buf, value)
+        else
+            @compileError("property values hold f32 or f64, got " ++ @typeName(T)),
+        else => @compileError("unsupported property value type " ++ @typeName(T) ++
+            "; expected a string, bool, integer, float, vtzero.PropertyValue, " ++
+            "vtzero.EncodedPropertyValue or vtzero.IndexValue"),
+    });
 }

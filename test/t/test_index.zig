@@ -241,14 +241,14 @@ test "add features using a key index" {
     var lbuilder = try tbuilder.createLayer("test", 1, 4096);
 
     var fb = vtzero.PointFeatureBuilder.init(&lbuilder);
-    defer fb.deinit(allocator);
+    defer fb.deinit();
     try fb.setId(7);
-    try fb.addPoint(allocator, .{ .x = 10, .y = 20 });
+    try fb.addPoint(.{ .x = 10, .y = 20 });
 
     // no index
-    try fb.addProperty(allocator, "some_key", @as(i64, 12));
+    try fb.addProperty("some_key", @as(i64, 12));
 
-    try fb.commit(allocator);
+    try fb.commit();
     const data = try tbuilder.serialize(allocator);
     defer allocator.free(data);
 
@@ -270,17 +270,17 @@ test "add features using a value index" {
     const key = try lbuilder.addKey("some_key");
 
     var fb = vtzero.PointFeatureBuilder.init(&lbuilder);
-    defer fb.deinit(allocator);
+    defer fb.deinit();
     try fb.setId(17);
-    try fb.addPoint(allocator, .{ .x = 10, .y = 20 });
+    try fb.addPoint(.{ .x = 10, .y = 20 });
 
     // external value index (sint)
     var sint_index = vtzero.index.ValueIndexSInt.init(allocator, &lbuilder);
     defer sint_index.deinit();
     const value_idx = try sint_index.get(12);
-    try fb.addProperty(allocator, key, value_idx);
+    try fb.addProperty(key, value_idx);
 
-    try fb.commit(allocator);
+    try fb.commit();
     const data = try tbuilder.serialize(allocator);
     defer allocator.free(data);
 

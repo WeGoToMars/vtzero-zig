@@ -34,6 +34,17 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run library tests");
     test_step.dependOn(&run_tests.step);
 
+    // Uses the default test runner, which `--fuzz` needs.
+    const fuzz_mod = b.createModule(.{
+        .root_source_file = b.path("test/fuzz.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    fuzz_mod.addImport("vtzero", mod);
+    const fuzz_tests = b.addTest(.{ .name = "fuzz", .root_module = fuzz_mod });
+    const fuzz_step = b.step("fuzz", "Run the fuzz target on its corpus (add --fuzz to fuzz it)");
+    fuzz_step.dependOn(&b.addRunArtifact(fuzz_tests).step);
+
     const run_kcov = b.addSystemCommand(&.{"kcov"});
     run_kcov.addArg("--clean");
     run_kcov.addPrefixedDirectoryArg("--include-path=", b.path("src"));

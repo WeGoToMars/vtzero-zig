@@ -15,4 +15,9 @@ test {
     _ = @import("t/test_builder_polygon.zig");
     _ = @import("t/test_mvt_fixtures.zig");
     _ = @import("t/test_index.zig");
+    _ = @import("t/test_property_value.zig");
+    _ = @import("t/test_property_map.zig");
+    _ = @import("t/test_errors.zig");
+    _ = @import("t/test_regressions.zig");
+    _ = @import("t/test_robustness.zig");
 }

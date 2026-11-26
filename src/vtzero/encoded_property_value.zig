@@ -1,6 +1,7 @@
 const std = @import("std");
 const pbf = @import("detail/pbf.zig");
 const types = @import("types.zig");
+const mvt = @import("mvt_schema.zig");
 
 pub const PropertyValueType = types.PropertyValueType;
 
@@ -19,85 +20,85 @@ pub const EncodedPropertyValue = struct {
     }
 
     pub fn fromString(allocator: std.mem.Allocator, value: []const u8) !EncodedPropertyValue {
-        return encodeLengthDelimited(allocator, 1, value);
+        const key = pbf.fieldKey(mvt.Value.string_value, .length_delimited);
+        var bytes = try allocator.alloc(u8, pbf.varintSerializedLen(key) + pbf.varintSerializedLen(value.len) + value.len);
+        var n = pbf.writeVarint(bytes, key);
+        n += pbf.writeVarint(bytes[n..], value.len);
+        @memcpy(bytes[n..], value);
+        return .{ .allocator = allocator, .data_bytes = bytes };
     }
 
     pub fn fromFloat(allocator: std.mem.Allocator, value: f32) !EncodedPropertyValue {
-        var bytes = try allocator.alloc(u8, 1 + 4);
-        bytes[0] = (@as(u8, 2) << 3) | 5;
-        std.mem.writeInt(u32, bytes[1..5], @bitCast(value), .little);
-        return .{ .allocator = allocator, .data_bytes = bytes };
+        var buf: ScalarBuffer = undefined;
+        return dupe(allocator, encodeFloat(&buf, value));
     }
 
     pub fn fromDouble(allocator: std.mem.Allocator, value: f64) !EncodedPropertyValue {
-        var bytes = try allocator.alloc(u8, 1 + 8);
-        bytes[0] = (@as(u8, 3) << 3) | 1;
-        std.mem.writeInt(u64, bytes[1..9], @bitCast(value), .little);
-        return .{ .allocator = allocator, .data_bytes = bytes };
+        var buf: ScalarBuffer = undefined;
+        return dupe(allocator, encodeDouble(&buf, value));
     }
 
     pub fn fromInt(allocator: std.mem.Allocator, value: i64) !EncodedPropertyValue {
-        return encodeVarintField(allocator, 4, @bitCast(value));
+        var buf: ScalarBuffer = undefined;
+        return dupe(allocator, encodeInt(&buf, value));
     }
 
     pub fn fromUInt(allocator: std.mem.Allocator, value: u64) !EncodedPropertyValue {
-        return encodeVarintField(allocator, 5, value);
+        var buf: ScalarBuffer = undefined;
+        return dupe(allocator, encodeUInt(&buf, value));
     }
 
     pub fn fromSInt(allocator: std.mem.Allocator, value: i64) !EncodedPropertyValue {
-        const encoded = zigzag64(value);
-        return encodeVarintField(allocator, 6, encoded);
+        var buf: ScalarBuffer = undefined;
+        return dupe(allocator, encodeSInt(&buf, value));
     }
 
     pub fn fromBool(allocator: std.mem.Allocator, value: bool) !EncodedPropertyValue {
-        return encodeVarintField(allocator, 7, if (value) 1 else 0);
+        var buf: ScalarBuffer = undefined;
+        return dupe(allocator, encodeBool(&buf, value));
+    }
+
+    fn dupe(allocator: std.mem.Allocator, bytes: []const u8) !EncodedPropertyValue {
+        return .{ .allocator = allocator, .data_bytes = try allocator.dupe(u8, bytes) };
     }
 };
 
-fn zigzag64(value: i64) u64 {
-    return (@as(u64, @bitCast(value)) << 1) ^ @as(u64, @bitCast(value >> 63));
+/// Room for any non-string value message: a one-byte field key plus a
+/// varint of up to 10 bytes (or an 8-byte double).
+pub const ScalarBuffer = [1 + pbf.max_varint_len]u8;
+
+// Non-allocating encoders. Each writes one value message into `buf` and
+// returns the encoded bytes, which point into `buf`.
+
+pub fn encodeFloat(buf: *ScalarBuffer, value: f32) []const u8 {
+    buf[0] = @intCast(pbf.fieldKey(mvt.Value.float_value, .fixed32));
+    std.mem.writeInt(u32, buf[1..5], @bitCast(value), .little);
+    return buf[0..5];
 }
 
-fn encodeVarintField(allocator: std.mem.Allocator, tag: u8, value: u64) !EncodedPropertyValue {
-    var tmp: [20]u8 = undefined;
-    var len: usize = 0;
-    tmp[len] = (tag << 3);
-    len += 1;
-    len += writeVarint(tmp[len..], value);
-    const out = try allocator.alloc(u8, len);
-    @memcpy(out, tmp[0..len]);
-    return .{ .allocator = allocator, .data_bytes = out };
+pub fn encodeDouble(buf: *ScalarBuffer, value: f64) []const u8 {
+    buf[0] = @intCast(pbf.fieldKey(mvt.Value.double_value, .fixed64));
+    std.mem.writeInt(u64, buf[1..9], @bitCast(value), .little);
+    return buf[0..9];
 }
 
-fn encodeLengthDelimited(allocator: std.mem.Allocator, tag: u8, payload: []const u8) !EncodedPropertyValue {
-    var len_buf: [10]u8 = undefined;
-    const len_len = writeVarint(&len_buf, payload.len);
-
-    const total = 1 + len_len + payload.len;
-    var out = try allocator.alloc(u8, total);
-    out[0] = (tag << 3) | @intFromEnum(pbf.WireType.length_delimited);
-    @memcpy(out[1 .. 1 + len_len], len_buf[0..len_len]);
-    @memcpy(out[1 + len_len ..], payload);
-    return .{ .allocator = allocator, .data_bytes = out };
+pub fn encodeInt(buf: *ScalarBuffer, value: i64) []const u8 {
+    return encodeVarintField(buf, mvt.Value.int_value, @bitCast(value));
 }
 
-fn writeVarint(buf: []u8, value_in: anytype) usize {
-    const T = @TypeOf(value_in);
-    const value_u64: u64 = switch (@typeInfo(T)) {
-        .comptime_int => @intCast(value_in),
-        .int => if (@typeInfo(T).int.signedness == .signed) @bitCast(@as(i64, @intCast(value_in))) else @intCast(value_in),
-        else => @intCast(value_in),
-    };
+pub fn encodeUInt(buf: *ScalarBuffer, value: u64) []const u8 {
+    return encodeVarintField(buf, mvt.Value.uint_value, value);
+}
 
-    var value = value_u64;
-    var i: usize = 0;
-    while (true) {
-        var byte: u8 = @truncate(value & 0x7f);
-        value >>= 7;
-        if (value != 0) byte |= 0x80;
-        buf[i] = byte;
-        i += 1;
-        if (value == 0) break;
-    }
-    return i;
+pub fn encodeSInt(buf: *ScalarBuffer, value: i64) []const u8 {
+    return encodeVarintField(buf, mvt.Value.sint_value, pbf.encodeZigZag64(value));
+}
+
+pub fn encodeBool(buf: *ScalarBuffer, value: bool) []const u8 {
+    return encodeVarintField(buf, mvt.Value.bool_value, @intFromBool(value));
+}
+
+fn encodeVarintField(buf: *ScalarBuffer, tag: u32, value: u64) []const u8 {
+    buf[0] = @intCast(pbf.fieldKey(tag, .varint));
+    return buf[0 .. 1 + pbf.writeVarint(buf[1..], value)];
 }

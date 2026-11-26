@@ -43,7 +43,7 @@ test "Calling decode_linestring_geometry() with a polygon geometry fails" {
 
 test "Calling decode_linestring_geometry() with something other than MoveTo command" {
     var buf: [16]u8 = undefined;
-    const bytes = testlib.packInts(&buf, &.{ vtzero.commandLineTo(3) });
+    const bytes = testlib.packInts(&buf, &.{vtzero.commandLineTo(3)});
     const geometry = vtzero.Geometry{ .data = bytes, .geom_type = .LINESTRING };
     var handler = testlib.DummyLineHandler{};
     try std.testing.expectError(error.UnexpectedCommand, vtzero.decodeLinestringGeometry(geometry, &handler));
@@ -51,7 +51,7 @@ test "Calling decode_linestring_geometry() with something other than MoveTo comm
 
 test "Calling decode_linestring_geometry() with a count of 0" {
     var buf: [16]u8 = undefined;
-    const bytes = testlib.packInts(&buf, &.{ vtzero.commandMoveTo(0) });
+    const bytes = testlib.packInts(&buf, &.{vtzero.commandMoveTo(0)});
     const geometry = vtzero.Geometry{ .data = bytes, .geom_type = .LINESTRING };
     var handler = testlib.DummyLineHandler{};
     try std.testing.expectError(error.InvalidLinestringMoveToCount, vtzero.decodeLinestringGeometry(geometry, &handler));
@@ -80,4 +80,3 @@ test "Calling decode_linestring_geometry() with LineTo and 0 count" {
     var handler = testlib.DummyLineHandler{};
     try std.testing.expectError(error.ZeroLineToCount, vtzero.decodeLinestringGeometry(geometry, &handler));
 }
-

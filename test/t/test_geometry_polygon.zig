@@ -28,8 +28,9 @@ test "Calling decode_polygon_geometry() with a duplicate end point" {
 test "Calling decode_polygon_geometry() with a valid multipolygon" {
     var buf: [128]u8 = undefined;
     const ints = [_]u32{
-        9, 0, 0, 26, 20, 0, 0, 20, 19, 0, 15, 9, 22, 2, 26, 18,
-        0, 0, 18, 17, 0, 15, 9, 4, 13, 26, 0, 8, 8, 0, 0, 7, 15,
+        9,  0, 0,  26, 20, 0,  0, 20, 19, 0,  15, 9, 22, 2, 26, 18,
+        0,  0, 18, 17, 0,  15, 9, 4,  13, 26, 0,  8, 8,  0, 0,  7,
+        15,
     };
     const bytes = testlib.packInts(&buf, &ints);
     const geometry = vtzero.Geometry{ .data = bytes, .geom_type = .POLYGON };
@@ -56,7 +57,7 @@ test "Calling decode_polygon_geometry() with a linestring geometry fails" {
 
 test "Calling decode_polygon_geometry() with something other than MoveTo command" {
     var buf: [16]u8 = undefined;
-    const bytes = testlib.packInts(&buf, &.{ vtzero.commandLineTo(3) });
+    const bytes = testlib.packInts(&buf, &.{vtzero.commandLineTo(3)});
     const geometry = vtzero.Geometry{ .data = bytes, .geom_type = .POLYGON };
     var handler = testlib.DummyPolygonHandler{};
     try std.testing.expectError(error.UnexpectedCommand, vtzero.decodePolygonGeometry(geometry, &handler));
@@ -64,7 +65,7 @@ test "Calling decode_polygon_geometry() with something other than MoveTo command
 
 test "Calling decode_polygon_geometry() with a count of 0" {
     var buf: [16]u8 = undefined;
-    const bytes = testlib.packInts(&buf, &.{ vtzero.commandMoveTo(0) });
+    const bytes = testlib.packInts(&buf, &.{vtzero.commandMoveTo(0)});
     const geometry = vtzero.Geometry{ .data = bytes, .geom_type = .POLYGON };
     var handler = testlib.DummyPolygonHandler{};
     try std.testing.expectError(error.InvalidPolygonMoveToCount, vtzero.decodePolygonGeometry(geometry, &handler));
@@ -143,4 +144,3 @@ test "Calling decode_polygon_geometry() with a handler accepting ring area" {
     try std.testing.expectEqual(expected.len, ring.len);
     for (expected, 0..) |pt, idx| try std.testing.expectEqual(pt, ring[idx]);
 }
-

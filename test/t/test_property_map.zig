@@ -10,15 +10,15 @@ test "property map" {
     var layer_points = try tile_builder.createLayer("points", 2, 4096);
     {
         var fb = vtzero.PointFeatureBuilder.init(&layer_points);
-        defer fb.deinit(allocator);
+        defer fb.deinit();
 
         try fb.setId(1);
-        try fb.addPoints(allocator, 1);
-        try fb.setPoint(allocator, .{ .x = 10, .y = 10 });
-        try fb.addProperty(allocator, "foo", "bar");
-        try fb.addProperty(allocator, "x", "y");
-        try fb.addProperty(allocator, "abc", "def");
-        try fb.commit(allocator);
+        try fb.addPoints(1);
+        try fb.setPoint(.{ .x = 10, .y = 10 });
+        try fb.addProperty("foo", "bar");
+        try fb.addProperty("x", "y");
+        try fb.addProperty("abc", "def");
+        try fb.commit();
     }
 
     const data = try tile_builder.serialize(allocator);
@@ -48,4 +48,3 @@ test "property map" {
     try std.testing.expectEqualStrings("y", props.get("x").?);
     try std.testing.expectEqualStrings("def", props.get("abc").?);
 }
-

@@ -1223,4 +1223,3 @@ test "MVT test 058: A linestring fixture with a gigantic LineTo command" {
     defer handler.deinit();
     try std.testing.expectError(error.CountTooLarge, vtzero.decodeGeometry(geometry, &handler));
 }
-

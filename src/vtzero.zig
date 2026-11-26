@@ -17,7 +17,15 @@ pub const property_mapper = @import("vtzero/property_mapper.zig");
 pub const index = @import("vtzero/index.zig");
 pub const output = @import("vtzero/output.zig");
 pub const version = @import("vtzero/version.zig");
-pub const exception = @import("vtzero/exception.zig");
+pub const errors = @import("vtzero/errors.zig");
+
+pub const Error = errors.Error;
+pub const FormatError = errors.FormatError;
+pub const GeometryError = errors.GeometryError;
+pub const TypeError = errors.TypeError;
+pub const VersionError = errors.VersionError;
+pub const OutOfRangeError = errors.OutOfRangeError;
+pub const UsageError = errors.UsageError;
 
 pub const GeomType = types.GeomType;
 pub const PropertyValueType = types.PropertyValueType;
@@ -40,6 +48,7 @@ pub const PropertyValue = property_value.PropertyValue;
 pub const Property = property.Property;
 pub const Feature = feature.Feature;
 pub const Layer = layer.Layer;
+pub const LayerTables = feature.LayerTables;
 pub const VectorTile = vector_tile.VectorTile;
 pub const EncodedPropertyValue = encoded_property_value.EncodedPropertyValue;
 

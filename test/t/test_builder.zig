@@ -2,8 +2,6 @@ const std = @import("std");
 const vtzero = @import("vtzero");
 const testlib = @import("../include/test.zig");
 
-const ByteList = std.array_list.Managed(u8);
-
 // --- helpers (C++ anonymous namespace around vector_tile_equal / next_nonempty_layer) ---
 
 fn nextNonemptyLayer(tile: *vtzero.VectorTile) !?vtzero.Layer {
@@ -156,8 +154,8 @@ test "Create layer based on existing layer" {
 
     const runAppendManaged = (struct {
         fn run(allocator2: std.mem.Allocator, tbuilder: *vtzero.TileBuilder) ![]u8 {
-            var out = ByteList.init(allocator2);
-            defer out.deinit();
+            var out: std.ArrayList(u8) = .empty;
+            defer out.deinit(allocator2);
             try tbuilder.serializeAppend(allocator2, &out);
             return try allocator2.dupe(u8, out.items);
         }
@@ -165,22 +163,20 @@ test "Create layer based on existing layer" {
 
     const runAppendCharVecStyle = (struct {
         fn run(allocator2: std.mem.Allocator, tbuilder: *vtzero.TileBuilder) ![]u8 {
+            // Appending keeps what is already in the buffer.
             var buffer: std.ArrayList(u8) = .empty;
             defer buffer.deinit(allocator2);
-            {
-                var managed: ByteList = .init(allocator2);
-                defer managed.deinit();
-                try tbuilder.serializeAppend(allocator2, &managed);
-                try buffer.appendSlice(allocator2, managed.items);
-            }
-            return try buffer.toOwnedSlice(allocator2);
+            try buffer.appendSlice(allocator2, "prefix");
+            try tbuilder.serializeAppend(allocator2, &buffer);
+            try std.testing.expectEqualStrings("prefix", buffer.items[0..6]);
+            return try allocator2.dupe(u8, buffer.items[6..]);
         }
     }.run);
 
     const runBoundedStack = (struct {
         fn run(allocator2: std.mem.Allocator, tbuilder: *vtzero.TileBuilder) ![]u8 {
             var buf: [1000]u8 = undefined;
-            const n = try tbuilder.serializeBounded(allocator2, &buf);
+            const n = try tbuilder.serializeBounded(&buf);
             return try allocator2.dupe(u8, buf[0..n]);
         }
     }.run);
@@ -189,7 +185,7 @@ test "Create layer based on existing layer" {
         fn run(allocator2: std.mem.Allocator, tbuilder: *vtzero.TileBuilder) ![]u8 {
             const buf = try allocator2.alloc(u8, 1000);
             defer allocator2.free(buf);
-            const n = try tbuilder.serializeBounded(allocator2, buf);
+            const n = try tbuilder.serializeBounded(buf);
             return try allocator2.dupe(u8, buf[0..n]);
         }
     }.run);
@@ -208,10 +204,10 @@ test "Create layer based on existing layer" {
         var lbuilder = try tbuilder.createLayerFromExisting(layer);
 
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(42);
-        try fbuilder.addPoint(allocator, .{ .x = 10, .y = 20 });
-        try fbuilder.commit(allocator);
+        try fbuilder.addPoint(.{ .x = 10, .y = 20 });
+        try fbuilder.commit();
 
         const data = try strategy(allocator, &tbuilder);
         defer allocator.free(data);
@@ -284,56 +280,56 @@ test "Committing a feature succeeds after a geometry was added" {
 
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(1);
-        try fbuilder.addPoint(allocator, .{ .x = 10, .y = 10 });
-        try fbuilder.commit(allocator);
+        try fbuilder.addPoint(.{ .x = 10, .y = 10 });
+        try fbuilder.commit();
     }
 
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(2);
-        try fbuilder.addPoint(allocator, .{ .x = 10, .y = 10 });
+        try fbuilder.addPoint(.{ .x = 10, .y = 10 });
         var enc_bar = try vtzero.EncodedPropertyValue.fromString(allocator, "bar");
         defer enc_bar.deinit();
-        try fbuilder.addProperty(allocator, "foo", enc_bar);
-        try fbuilder.commit(allocator);
+        try fbuilder.addProperty("foo", enc_bar);
+        try fbuilder.commit();
     }
 
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(3);
-        try fbuilder.addPoint(allocator, .{ .x = 10, .y = 10 });
+        try fbuilder.addPoint(.{ .x = 10, .y = 10 });
         var enc_bar = try vtzero.EncodedPropertyValue.fromString(allocator, "bar");
         defer enc_bar.deinit();
-        try fbuilder.addProperty(allocator, "foo", enc_bar);
-        try fbuilder.commit(allocator);
+        try fbuilder.addProperty("foo", enc_bar);
+        try fbuilder.commit();
 
-        try fbuilder.commit(allocator);
+        try fbuilder.commit();
         try std.testing.expectError(error.FeatureBuilderFinalized, fbuilder.setId(10));
 
-        try std.testing.expectError(error.InvalidBuilderState, fbuilder.addPoint(allocator, .{ .x = 20, .y = 20 }));
+        try std.testing.expectError(error.FeatureBuilderFinalized, fbuilder.addPoint(.{ .x = 20, .y = 20 }));
         var enc_x = try vtzero.EncodedPropertyValue.fromString(allocator, "y");
         defer enc_x.deinit();
-        try std.testing.expectError(error.FeatureBuilderFinalized, fbuilder.addProperty(allocator, "x", enc_x));
+        try std.testing.expectError(error.FeatureBuilderFinalized, fbuilder.addProperty("x", enc_x));
     }
 
     // Mirror C++ SECTION("superfluous rollback()") path too: rollback after commit is allowed,
     // but further mutations are rejected.
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(4);
-        try fbuilder.addPoint(allocator, .{ .x = 10, .y = 10 });
+        try fbuilder.addPoint(.{ .x = 10, .y = 10 });
         var enc_bar = try vtzero.EncodedPropertyValue.fromString(allocator, "bar");
         defer enc_bar.deinit();
-        try fbuilder.addProperty(allocator, "foo", enc_bar);
-        try fbuilder.commit(allocator);
-        fbuilder.rollback(allocator);
+        try fbuilder.addProperty("foo", enc_bar);
+        try fbuilder.commit();
+        fbuilder.rollback();
         try std.testing.expectError(error.FeatureBuilderFinalized, fbuilder.setId(10));
-        try std.testing.expectError(error.FeatureBuilderFinalized, fbuilder.addPoint(allocator, .{ .x = 20, .y = 20 }));
+        try std.testing.expectError(error.FeatureBuilderFinalized, fbuilder.addPoint(.{ .x = 20, .y = 20 }));
     }
 
     const data = try tbuilder.serialize(allocator);
@@ -357,8 +353,8 @@ test "Committing a feature fails with assert if no geometry was added" {
         var lbuilder = try tbuilder.createLayer("test", 2, 4096);
         // SECTION("explicit immediate commit")
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
-        try std.testing.expectError(error.GeometryNotSet, fbuilder.commit(allocator));
+        defer fbuilder.deinit();
+        try std.testing.expectError(error.GeometryNotSet, fbuilder.commit());
     }
     {
         var tbuilder = vtzero.TileBuilder.init(allocator);
@@ -366,9 +362,9 @@ test "Committing a feature fails with assert if no geometry was added" {
         var lbuilder = try tbuilder.createLayer("test", 2, 4096);
         // SECTION("explicit commit after setting id")
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(2);
-        try std.testing.expectError(error.GeometryNotSet, fbuilder.commit(allocator));
+        try std.testing.expectError(error.GeometryNotSet, fbuilder.commit());
     }
 }
 
@@ -380,68 +376,68 @@ test "Rollback feature" {
 
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(1);
-        try fbuilder.addPoint(allocator, .{ .x = 10, .y = 10 });
-        try fbuilder.commit(allocator);
+        try fbuilder.addPoint(.{ .x = 10, .y = 10 });
+        try fbuilder.commit();
     }
 
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(2);
-        fbuilder.rollback(allocator);
+        fbuilder.rollback();
     }
 
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(3);
-        fbuilder.rollback(allocator);
+        fbuilder.rollback();
     }
 
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(4);
-        try fbuilder.addPoint(allocator, .{ .x = 20, .y = 20 });
-        fbuilder.rollback(allocator);
+        try fbuilder.addPoint(.{ .x = 20, .y = 20 });
+        fbuilder.rollback();
     }
 
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(5);
-        try fbuilder.addPoint(allocator, .{ .x = 20, .y = 20 });
+        try fbuilder.addPoint(.{ .x = 20, .y = 20 });
         var enc_bar = try vtzero.EncodedPropertyValue.fromString(allocator, "bar");
         defer enc_bar.deinit();
-        try fbuilder.addProperty(allocator, "foo", enc_bar);
-        fbuilder.rollback(allocator);
+        try fbuilder.addProperty("foo", enc_bar);
+        fbuilder.rollback();
     }
 
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(6);
-        try fbuilder.addPoint(allocator, .{ .x = 10, .y = 10 });
+        try fbuilder.addPoint(.{ .x = 10, .y = 10 });
     }
 
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(7);
-        try fbuilder.addPoint(allocator, .{ .x = 10, .y = 10 });
+        try fbuilder.addPoint(.{ .x = 10, .y = 10 });
         var enc_bar = try vtzero.EncodedPropertyValue.fromString(allocator, "bar");
         defer enc_bar.deinit();
-        try fbuilder.addProperty(allocator, "foo", enc_bar);
+        try fbuilder.addProperty("foo", enc_bar);
     }
 
     {
         var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.setId(8);
-        try fbuilder.addPoint(allocator, .{ .x = 30, .y = 30 });
-        try fbuilder.commit(allocator);
+        try fbuilder.addPoint(.{ .x = 30, .y = 30 });
+        try fbuilder.commit();
     }
 
     const data = try tbuilder.serialize(allocator);
@@ -506,11 +502,10 @@ test "Copy tile using geometry_feature_builder" {
         var ml = layer;
         while (try ml.nextFeature()) |feat| {
             var fbuilder = vtzero.GeometryFeatureBuilder.init(&lbuilder);
-            defer fbuilder.deinit(allocator);
+            defer fbuilder.deinit();
             try fbuilder.copyId(feat);
             try fbuilder.setGeometry(feat.geometry());
-            var mf = feat;
-            try fbuilder.copyProperties(&mf);
+            try fbuilder.copyProperties(feat);
             try fbuilder.commit();
         }
     }
@@ -538,11 +533,10 @@ test "Copy tile using geometry_feature_builder and property_mapper" {
         var ml = layer;
         while (try ml.nextFeature()) |feat| {
             var fbuilder = vtzero.GeometryFeatureBuilder.init(&lbuilder);
-            defer fbuilder.deinit(allocator);
+            defer fbuilder.deinit();
             try fbuilder.copyId(feat);
             try fbuilder.setGeometry(feat.geometry());
-            var mf = feat;
-            try fbuilder.copyPropertiesMapped(&mf, &mapper);
+            try fbuilder.copyPropertiesMapped(feat, &mapper);
             try fbuilder.commit();
         }
     }
@@ -567,18 +561,18 @@ test "Copy only point geometries using geometry_feature_builder" {
         var ml = layer;
         while (try ml.nextFeature()) |feat| {
             var fbuilder = vtzero.GeometryFeatureBuilder.init(&lbuilder);
-            defer fbuilder.deinit(allocator);
+            defer fbuilder.deinit();
             try fbuilder.setId(feat.id());
             if (feat.geometry().geom_type == .POINT) {
                 try fbuilder.setGeometry(feat.geometry());
                 var mf = feat;
                 while (try mf.nextProperty()) |prop| {
-                    try fbuilder.addProperty(allocator, prop.key(), prop.value());
+                    try fbuilder.addProperty(prop.key(), prop.value());
                 }
                 try fbuilder.commit();
                 n += 1;
             } else {
-                fbuilder.rollback(allocator);
+                fbuilder.rollback();
             }
         }
     }
@@ -612,19 +606,18 @@ test "Copy only point geometries using point_feature_builder" {
         var ml = layer;
         while (try ml.nextFeature()) |feat| {
             var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-            defer fbuilder.deinit(allocator);
+            defer fbuilder.deinit();
             try fbuilder.copyId(feat);
             if (feat.geometry().geom_type == .POINT) {
                 var collector = PointsToVector{ .allocator = allocator };
                 const points = try vtzero.decodePointGeometry(feat.geometry(), &collector);
-                try fbuilder.addPointsFromContainer(allocator, points);
+                try fbuilder.addPointsFromContainer(points);
                 collector.deinit();
-                var mf = feat;
-                try fbuilder.copyProperties(allocator, &mf);
-                try fbuilder.commit(allocator);
+                try fbuilder.copyProperties(feat);
+                try fbuilder.commit();
                 n += 1;
             } else {
-                fbuilder.rollback(allocator);
+                fbuilder.rollback();
             }
         }
     }
@@ -660,19 +653,18 @@ test "Copy only point geometries using point_feature_builder using property_mapp
         var ml = layer;
         while (try ml.nextFeature()) |feat| {
             var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-            defer fbuilder.deinit(allocator);
+            defer fbuilder.deinit();
             try fbuilder.copyId(feat);
             if (feat.geometry().geom_type == .POINT) {
                 var collector = PointsToVector{ .allocator = allocator };
                 const points = try vtzero.decodePointGeometry(feat.geometry(), &collector);
-                try fbuilder.addPointsFromContainer(allocator, points);
+                try fbuilder.addPointsFromContainer(points);
                 collector.deinit();
-                var mf = feat;
-                try fbuilder.copyPropertiesMapped(allocator, &mf, &mapper);
-                try fbuilder.commit(allocator);
+                try fbuilder.copyPropertiesMapped(feat, &mapper);
+                try fbuilder.commit();
                 n += 1;
             } else {
-                fbuilder.rollback(allocator);
+                fbuilder.rollback();
             }
         }
     }
@@ -697,10 +689,10 @@ test "Build point feature from container with too many points" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
     try fbuilder.setId(1);
     // C++ uses a fake container with size 1<<29 and add_points_from_container; same guard as addPoints(1<<29).
-    try std.testing.expectError(error.InvalidGeometryCount, fbuilder.addPoints(allocator, @as(u32, 1) << 29));
+    try std.testing.expectError(error.InvalidGeometryCount, fbuilder.addPoints(@as(u32, 1) << 29));
 }
 
 test "Moving a feature builder is allowed" {
@@ -711,5 +703,5 @@ test "Moving a feature builder is allowed" {
     // C++: auto fbuilder2 = std::move(fbuilder); const fbuilder3{std::move(fbuilder2)};
     const fbuilder2 = vtzero.PointFeatureBuilder.init(&lbuilder);
     var fbuilder3 = fbuilder2;
-    defer fbuilder3.deinit(allocator);
+    defer fbuilder3.deinit();
 }

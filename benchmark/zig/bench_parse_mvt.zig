@@ -32,7 +32,7 @@ const GeometryChecksumHandler = struct {
         self.checksum +%= @as(u64, @bitCast(@as(i64, p.y)));
     }
     pub fn ring_end(self: *GeometryChecksumHandler, ring_type: vtzero.RingType) void {
-        self.checksum +%= @intFromEnum(ring_type);
+        self.checksum +%= @backingInt(ring_type);
     }
     pub fn result(self: *GeometryChecksumHandler) u64 {
         return self.checksum;
@@ -49,7 +49,7 @@ pub fn parseTileBytes(data: []const u8) !u64 {
         while (try mut_layer.nextFeature()) |feature| {
             checksum +%= feature.id();
             checksum +%= @intCast(feature.numProperties());
-            checksum +%= @intFromEnum(feature.geometryType());
+            checksum +%= @backingInt(feature.geometryType());
         }
     }
     return checksum;
@@ -65,7 +65,7 @@ pub fn parseTileBytesDecode(data: []const u8) !u64 {
         while (try mut_layer.nextFeature()) |feature| {
             checksum +%= feature.id();
             checksum +%= @intCast(feature.numProperties());
-            checksum +%= @intFromEnum(feature.geometryType());
+            checksum +%= @backingInt(feature.geometryType());
             var handler: GeometryChecksumHandler = .{};
             checksum +%= try vtzero.decodeGeometry(feature.geometry(), &handler);
         }
@@ -121,7 +121,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const t1 = std.Io.Clock.awake.now(io).nanoseconds;
     const elapsed_ns: u64 = @intCast(t1 - t0);
 
-    const mode = if (decode_mode) "parse+decode" else "parse-only";
     var stdout_w = std.Io.File.stdout().writerStreaming(io, &.{});
     try stdout_w.interface.print("{s}\t{x}\t{d}\n", .{ mode, checksum, elapsed_ns });
 }

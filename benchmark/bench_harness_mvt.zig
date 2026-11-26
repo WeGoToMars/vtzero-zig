@@ -132,7 +132,7 @@ const colors = struct {
 };
 
 /// Format a speedup factor as a string with the appropriate color
-fn formatSpeedup(alloc: std.mem.Allocator, speedup: f64) ![]const u8 {
+fn formatSpeedup(buf: []u8, speedup: f64) ![]const u8 {
     const prefix: []const u8 = if (speedup < 0.8) // more than 20% slower
         colors.red
     else if (speedup < 0.95) // between 5% and 20% slower
@@ -144,7 +144,7 @@ fn formatSpeedup(alloc: std.mem.Allocator, speedup: f64) ![]const u8 {
     else // more than 20% faster
         colors.green;
 
-    return try std.fmt.allocPrint(alloc, "{s}{d:.3}x{s}", .{ prefix, speedup, colors.reset });
+    return std.fmt.bufPrint(buf, "{s}{d:.3}x{s}", .{ prefix, speedup, colors.reset });
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -175,6 +175,11 @@ pub fn main(init: std.process.Init) !void {
     var dir = try cwd.openDir(io, dir_path, .{ .iterate = true });
     defer dir.close(io);
 
+    // Owns the file paths and folder names.
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
     var recs: std.ArrayList(PathRec) = .empty;
     defer recs.deinit(alloc);
 
@@ -183,17 +188,17 @@ pub fn main(init: std.process.Init) !void {
         switch (e.kind) {
             .file => {
                 if (!std.mem.endsWith(u8, e.name, ".mvt")) continue;
-                const full = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir_path, e.name });
+                const full = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, e.name });
                 try recs.append(alloc, .{ .folder = ".", .path = full });
             },
             .directory => {
-                const folder = try alloc.dupe(u8, e.name);
+                const folder = try arena.dupe(u8, e.name);
                 var sub = try dir.openDir(io, e.name, .{ .iterate = true });
                 defer sub.close(io);
                 var sit = sub.iterate();
                 while (try sit.next(io)) |se| {
                     if (se.kind != .file or !std.mem.endsWith(u8, se.name, ".mvt")) continue;
-                    const full = try std.fmt.allocPrint(alloc, "{s}/{s}/{s}", .{ dir_path, e.name, se.name });
+                    const full = try std.fmt.allocPrint(arena, "{s}/{s}/{s}", .{ dir_path, e.name, se.name });
                     try recs.append(alloc, .{ .folder = folder, .path = full });
                 }
             },
@@ -216,6 +221,7 @@ pub fn main(init: std.process.Init) !void {
     const iters: usize = 5;
     const repeats: usize = 7;
 
+    var mismatches: usize = 0;
     var i: usize = 0;
     while (i < recs.items.len) {
         const folder = recs.items[i].folder;
@@ -296,6 +302,9 @@ pub fn main(init: std.process.Init) !void {
         const zig_decode_med = medianNs(repeats, zig_decode_times) / iters;
         const cpp_parse_med = medianNs(repeats, cpp_parse_times) / iters;
         const cpp_decode_med = medianNs(repeats, cpp_decode_times) / iters;
+        if (zig_parse_checksum != cpp_parse_checksum) mismatches += 1;
+        if (zig_decode_checksum != cpp_decode_checksum) mismatches += 1;
+        var speedup_buf: [64]u8 = undefined;
 
         std.debug.print(
             "[BENCH] folder={s} mode=parse-only tiles={d} checksum={s} (median/p95 ns) zig={d}/{d} cpp={d}/{d} speedup={s}\n",
@@ -307,7 +316,7 @@ pub fn main(init: std.process.Init) !void {
                 p95Ns(repeats, zig_parse_times) / iters,
                 cpp_parse_med,
                 p95Ns(repeats, cpp_parse_times) / iters,
-                try formatSpeedup(alloc, @as(f64, @floatFromInt(cpp_parse_med)) / @as(f64, @floatFromInt(zig_parse_med))),
+                try formatSpeedup(&speedup_buf, @as(f64, @floatFromInt(cpp_parse_med)) / @as(f64, @floatFromInt(zig_parse_med))),
             },
         );
         std.debug.print(
@@ -320,10 +329,17 @@ pub fn main(init: std.process.Init) !void {
                 p95Ns(repeats, zig_decode_times) / iters,
                 cpp_decode_med,
                 p95Ns(repeats, cpp_decode_times) / iters,
-                try formatSpeedup(alloc, @as(f64, @floatFromInt(cpp_decode_med)) / @as(f64, @floatFromInt(zig_decode_med))),
+                try formatSpeedup(&speedup_buf, @as(f64, @floatFromInt(cpp_decode_med)) / @as(f64, @floatFromInt(zig_decode_med))),
             },
         );
 
         i = j;
+    }
+
+    // Different checksums mean the two implementations read different data,
+    // so the timings are not comparable.
+    if (mismatches != 0) {
+        std.debug.print("{d} checksum mismatch(es) between Zig and C++\n", .{mismatches});
+        return error.ChecksumMismatch;
     }
 }

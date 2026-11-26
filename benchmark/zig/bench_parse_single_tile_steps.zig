@@ -39,7 +39,7 @@ const GeometryChecksumHandler = struct {
         self.mixPoint(p);
     }
     pub fn ring_end(self: *GeometryChecksumHandler, ring_type: vtzero.RingType) void {
-        self.checksum +%= @intFromEnum(ring_type);
+        self.checksum +%= @backingInt(ring_type);
     }
     pub fn result(self: *GeometryChecksumHandler) u64 {
         return self.checksum;
@@ -100,7 +100,7 @@ fn runInstrumentedParse(io: std.Io, data: []const u8, totals: *TimingTotals) !u6
             const t_feature_metadata = std.Io.Clock.awake.now(io).nanoseconds;
             checksum +%= feature.id();
             checksum +%= @intCast(feature.numProperties());
-            checksum +%= @intFromEnum(feature.geometryType());
+            checksum +%= @backingInt(feature.geometryType());
             totals.feature_metadata_ns +%= elapsedNs(io, t_feature_metadata);
 
             const t_properties = std.Io.Clock.awake.now(io).nanoseconds;

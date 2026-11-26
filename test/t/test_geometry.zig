@@ -156,8 +156,9 @@ test "geometry_decoder with polygon with wrong ClosePath count 0" {
 test "geometry_decoder with multipolygon" {
     var buf: [128]u8 = undefined;
     const ints = [_]u32{
-        9, 0, 0, 26, 20, 0, 0, 20, 19, 0, 15, 9, 22, 2, 26, 18,
-        0, 0, 18, 17, 0, 15, 9, 4, 13, 26, 0, 8, 8, 0, 0, 7, 15,
+        9,  0, 0,  26, 20, 0,  0, 20, 19, 0,  15, 9, 22, 2, 26, 18,
+        0,  0, 18, 17, 0,  15, 9, 4,  13, 26, 0,  8, 8,  0, 0,  7,
+        15,
     };
     const bytes = testlib.packInts(&buf, &ints);
     var decoder = try vtzero.GeometryDecoder.init(bytes, bytes.len / 2);
@@ -238,4 +239,3 @@ test "geometry_decoder with multipoint with not enough points" {
     var decoder = try vtzero.GeometryDecoder.init(bytes, 1);
     try std.testing.expectError(error.CountTooLarge, decoder.nextCommand(.MOVE_TO));
 }
-

@@ -55,17 +55,17 @@ fn testPolygonBuilder(with_id: bool, with_prop: bool) !void {
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     {
         var fbuilder = vtzero.PolygonFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         if (with_id) try fbuilder.setId(17);
 
         try fbuilder.addRing(4);
-        try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
-        try fbuilder.setPoint(allocator, .{ .x = 20, .y = 30 });
-        try fbuilder.setPoint(allocator, .{ .x = 30, .y = 40 });
-        try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
+        try fbuilder.setPoint(.{ .x = 10, .y = 20 });
+        try fbuilder.setPoint(.{ .x = 20, .y = 30 });
+        try fbuilder.setPoint(.{ .x = 30, .y = 40 });
+        try fbuilder.setPoint(.{ .x = 10, .y = 20 });
 
-        if (with_prop) try fbuilder.addProperty(allocator, "foo", "bar");
-        try fbuilder.commit(allocator);
+        if (with_prop) try fbuilder.addProperty("foo", "bar");
+        try fbuilder.commit();
     }
 
     const data = try tbuilder.serialize(allocator);
@@ -91,35 +91,35 @@ fn testMultipolygonBuilder(with_id: bool, with_prop: bool) !void {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PolygonFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
     if (with_id) try fbuilder.setId(17);
 
     try fbuilder.addRing(4);
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
-    try fbuilder.setPoint(allocator, .{ .x = 20, .y = 30 });
-    try fbuilder.setPoint(allocator, .{ .x = 30, .y = 40 });
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
+    try fbuilder.setPoint(.{ .x = 10, .y = 20 });
+    try fbuilder.setPoint(.{ .x = 20, .y = 30 });
+    try fbuilder.setPoint(.{ .x = 30, .y = 40 });
+    try fbuilder.setPoint(.{ .x = 10, .y = 20 });
 
     try fbuilder.addRing(5);
-    try fbuilder.setPoint(allocator, .{ .x = 1, .y = 1 });
-    try fbuilder.setPoint(allocator, .{ .x = 2, .y = 1 });
-    try fbuilder.setPoint(allocator, .{ .x = 2, .y = 2 });
-    try fbuilder.setPoint(allocator, .{ .x = 1, .y = 2 });
+    try fbuilder.setPoint(.{ .x = 1, .y = 1 });
+    try fbuilder.setPoint(.{ .x = 2, .y = 1 });
+    try fbuilder.setPoint(.{ .x = 2, .y = 2 });
+    try fbuilder.setPoint(.{ .x = 1, .y = 2 });
 
     if (with_id) {
-        try fbuilder.setPoint(allocator, .{ .x = 1, .y = 1 });
+        try fbuilder.setPoint(.{ .x = 1, .y = 1 });
     } else {
-        try fbuilder.closeRing(allocator);
+        try fbuilder.closeRing();
     }
 
     if (with_prop) {
         var epv = try vtzero.EncodedPropertyValue.fromString(allocator, "bar");
         defer epv.deinit();
-        try fbuilder.addProperty(allocator, "foo", epv);
+        try fbuilder.addProperty("foo", epv);
     }
 
-    try fbuilder.commit(allocator);
+    try fbuilder.commit();
 
     const data = try tbuilder.serialize(allocator);
     defer allocator.free(data);
@@ -161,7 +161,7 @@ test "Calling add_ring() with bad values throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PolygonFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
     try std.testing.expectError(error.InvalidGeometryCount, fbuilder.addRing(0));
     try std.testing.expectError(error.InvalidGeometryCount, fbuilder.addRing(1));
@@ -192,7 +192,7 @@ test "Calling add_ring() twice throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PolygonFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
     try fbuilder.addRing(4);
     try std.testing.expectError(error.IncompleteGeometry, fbuilder.addRing(4));
 }
@@ -203,12 +203,12 @@ test "Calling polygon_feature_builder::set_point()/close_ring() throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PolygonFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
     // SECTION("set_point")
-    try std.testing.expectError(error.InvalidBuilderState, fbuilder.setPoint(allocator, .{ .x = 10, .y = 10 }));
+    try std.testing.expectError(error.InvalidBuilderState, fbuilder.setPoint(.{ .x = 10, .y = 10 }));
     // SECTION("close_ring")
-    try std.testing.expectError(error.InvalidBuilderState, fbuilder.closeRing(allocator));
+    try std.testing.expectError(error.InvalidBuilderState, fbuilder.closeRing());
 }
 
 test "Calling polygon_feature_builder::set_point()/close_ring() too often throws assert" {
@@ -217,18 +217,18 @@ test "Calling polygon_feature_builder::set_point()/close_ring() too often throws
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PolygonFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
     try fbuilder.addRing(4);
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
-    try fbuilder.setPoint(allocator, .{ .x = 20, .y = 20 });
-    try fbuilder.setPoint(allocator, .{ .x = 30, .y = 20 });
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
+    try fbuilder.setPoint(.{ .x = 10, .y = 20 });
+    try fbuilder.setPoint(.{ .x = 20, .y = 20 });
+    try fbuilder.setPoint(.{ .x = 30, .y = 20 });
+    try fbuilder.setPoint(.{ .x = 10, .y = 20 });
 
     // SECTION("set_point")
-    try std.testing.expectError(error.InvalidBuilderState, fbuilder.setPoint(allocator, .{ .x = 50, .y = 20 }));
+    try std.testing.expectError(error.InvalidBuilderState, fbuilder.setPoint(.{ .x = 50, .y = 20 }));
     // SECTION("close_ring")
-    try std.testing.expectError(error.InvalidBuilderState, fbuilder.closeRing(allocator));
+    try std.testing.expectError(error.InvalidBuilderState, fbuilder.closeRing());
 }
 
 test "Calling polygon_feature_builder::set_point() with same point throws" {
@@ -237,10 +237,10 @@ test "Calling polygon_feature_builder::set_point() with same point throws" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PolygonFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
     try fbuilder.addRing(4);
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 10 });
-    try std.testing.expectError(error.ZeroLengthSegment, fbuilder.setPoint(allocator, .{ .x = 10, .y = 10 }));
+    try fbuilder.setPoint(.{ .x = 10, .y = 10 });
+    try std.testing.expectError(error.ZeroLengthSegment, fbuilder.setPoint(.{ .x = 10, .y = 10 }));
 }
 
 test "Calling polygon_feature_builder::set_point() creating unclosed ring throws" {
@@ -249,13 +249,13 @@ test "Calling polygon_feature_builder::set_point() creating unclosed ring throws
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PolygonFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
     try fbuilder.addRing(4);
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 10 });
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
-    try fbuilder.setPoint(allocator, .{ .x = 20, .y = 20 });
-    try std.testing.expectError(error.UnclosedRing, fbuilder.setPoint(allocator, .{ .x = 20, .y = 30 }));
+    try fbuilder.setPoint(.{ .x = 10, .y = 10 });
+    try fbuilder.setPoint(.{ .x = 10, .y = 20 });
+    try fbuilder.setPoint(.{ .x = 20, .y = 20 });
+    try std.testing.expectError(error.UnclosedRing, fbuilder.setPoint(.{ .x = 20, .y = 30 }));
 }
 
 test "Add polygon from container" {
@@ -266,10 +266,10 @@ test "Add polygon from container" {
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     {
         var fbuilder = vtzero.PolygonFeatureBuilder.init(&lbuilder);
-        defer fbuilder.deinit(allocator);
+        defer fbuilder.deinit();
         try fbuilder.addRing(@intCast(ring.len));
-        for (ring) |pt| try fbuilder.setPoint(allocator, pt);
-        try fbuilder.commit(allocator);
+        for (ring) |pt| try fbuilder.setPoint(pt);
+        try fbuilder.commit();
     }
 
     const data = try tbuilder.serialize(allocator);
@@ -290,13 +290,12 @@ test "Add polygon from iterator with wrong count throws assert" {
     defer tbuilder.deinit();
     var lbuilder = try tbuilder.createLayer("test", 2, 4096);
     var fbuilder = vtzero.PolygonFeatureBuilder.init(&lbuilder);
-    defer fbuilder.deinit(allocator);
+    defer fbuilder.deinit();
 
     try fbuilder.addRing(4);
-    try fbuilder.setPoint(allocator, .{ .x = 10, .y = 20 });
-    try fbuilder.setPoint(allocator, .{ .x = 20, .y = 30 });
-    try fbuilder.setPoint(allocator, .{ .x = 30, .y = 40 });
+    try fbuilder.setPoint(.{ .x = 10, .y = 20 });
+    try fbuilder.setPoint(.{ .x = 20, .y = 30 });
+    try fbuilder.setPoint(.{ .x = 30, .y = 40 });
     // missing closing point
-    try std.testing.expectError(error.IncompleteGeometry, fbuilder.commit(allocator));
+    try std.testing.expectError(error.IncompleteGeometry, fbuilder.commit());
 }
-
