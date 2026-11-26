@@ -4,11 +4,17 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  MAPBOX_VTZERO_REV: d4e8e099a32c37dfb54c04539ce73851bbe35917
+  PROTOZERO_REF: v1.8.1
+  KCOV_REF: v43
+
 jobs:
   test:
     runs-on: ubuntu-latest
-    env:
-      MAPBOX_VTZERO_REV: d4e8e099a32c37dfb54c04539ce73851bbe35917
     steps:
       - uses: actions/checkout@v6
       - name: Clone mapbox/vtzero (test data + mvt-fixtures submodule)
@@ -19,21 +25,26 @@ jobs:
           rm -rf vtzero/.git
       - name: Clone mapbox/protozero (headers + test data)
         run: |
-          git clone --depth 1 https://github.com/mapbox/protozero.git vtzero/third_party/protozero
+          git clone --depth 1 --branch "$PROTOZERO_REF" https://github.com/mapbox/protozero.git vtzero/third_party/protozero
+      # Installs the minimum_zig_version from build.zig.zon.
       - uses: mlugg/setup-zig@v2
+      - name: Check formatting
+        run: zig fmt --check src test benchmark build.zig
       - name: Cache kcov
         id: cache-kcov
         uses: actions/cache@v5
         with:
           path: ~/kcov
-          key: ${{ runner.os }}-kcov-v34
+          key: ${{ runner.os }}-kcov-${{ env.KCOV_REF }}
       - name: Install kcov dependencies
         if: steps.cache-kcov.outputs.cache-hit != 'true'
-        run: sudo apt-get install -y binutils-dev build-essential cmake libssl-dev libcurl4-openssl-dev libelf-dev libstdc++-12-dev zlib1g-dev libdw-dev libiberty-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils-dev build-essential cmake libssl-dev libcurl4-openssl-dev libelf-dev libstdc++-12-dev zlib1g-dev libdw-dev libiberty-dev
       - name: Build kcov from source
         if: steps.cache-kcov.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 https://github.com/SimonKagstrom/kcov.git
+          git clone --depth 1 --branch "$KCOV_REF" https://github.com/SimonKagstrom/kcov.git
           cd kcov && mkdir build && cd build
           cmake -DCMAKE_INSTALL_PREFIX=$HOME/kcov ..
           make -j$(nproc)
@@ -46,11 +57,17 @@ jobs:
           path: |
             ~/.cache/zig
             .zig-cache
-          key: ${{ runner.os }}-zig-${{ hashFiles('build.zig.zon') }}
+          key: ${{ runner.os }}-zig-${{ hashFiles('build.zig.zon', 'build.zig', 'src/**/*.zig', 'test/**/*.zig', 'benchmark/**/*.zig') }}
           restore-keys: |
             ${{ runner.os }}-zig-
-      - name: Run all tests
+      - name: Run all tests (Debug, with coverage)
         run: zig build coverage
+      - name: Run all tests (ReleaseSafe)
+        run: zig build test -Doptimize=ReleaseSafe
+      - name: Run all tests (32-bit x86)
+        run: zig build test -Dtarget=x86-linux-musl
+      - name: Run the fuzz target on its corpus
+        run: zig build fuzz
       - name: Upload coverage to Coveralls
         uses: coverallsapp/github-action@v2
         with:
