@@ -1,10 +1,14 @@
 const std = @import("std");
 
-pub fn addSteps(
-    b: *std.Build,
-    target: std.Build.ResolvedTarget,
-    mod: *std.Build.Module,
-) void {
+pub fn addSteps(b: *std.Build, target: std.Build.ResolvedTarget) void {
+    // Always ReleaseFast: the main module follows `-Doptimize`, Debug by
+    // default, which would time safety-checked code against C++.
+    const mod = b.createModule(.{
+        .root_source_file = b.path("src/vtzero.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+    });
+
     const bench_zig_worker_mod = b.createModule(.{
         .root_source_file = b.path("benchmark/zig/bench_parse_mvt.zig"),
         .target = target,
@@ -51,13 +55,15 @@ pub fn addSteps(
         .link_libcpp = true,
     };
 
+    const cpp_flags: []const []const u8 = &.{ "-std=c++23", "-O3", "-Wno-system-headers" };
+
     const bench_cpp_mod = b.createModule(cpp_common_mod_options);
     bench_cpp_mod.addIncludePath(b.path("vtzero/include"));
     bench_cpp_mod.addIncludePath(b.path("vtzero/third_party/protozero/include"));
     bench_cpp_mod.addCSourceFiles(.{
         .root = b.path("benchmark/cpp"),
         .files = &.{"bench_parse_mvt.cpp"},
-        .flags = &.{ "-std=c++23", "-Wno-system-headers" },
+        .flags = cpp_flags,
     });
 
     const bench_cpp_exe = b.addExecutable(.{
@@ -71,7 +77,7 @@ pub fn addSteps(
     bench_cpp_single_mod.addCSourceFiles(.{
         .root = b.path("benchmark/cpp"),
         .files = &.{"bench_parse_single_tile_steps.cpp"},
-        .flags = &.{ "-std=c++23", "-Wno-system-headers" },
+        .flags = cpp_flags,
     });
 
     const bench_cpp_single_exe = b.addExecutable(.{

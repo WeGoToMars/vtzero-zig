@@ -10,7 +10,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    bench_build.addSteps(b, target, mod);
+    bench_build.addSteps(b, target);
 
     const test_mod = b.createModule(.{
         .root_source_file = b.path("test/test_main.zig"),

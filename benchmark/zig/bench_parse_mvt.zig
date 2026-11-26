@@ -73,6 +73,40 @@ pub fn parseTileBytesDecode(data: []const u8) !u64 {
     return checksum;
 }
 
+/// Read the key and value type of every property, building each layer's
+/// tables once like vtzero.
+pub fn parseTileBytesProperties(allocator: std.mem.Allocator, data: []const u8) !u64 {
+    var checksum: u64 = 0;
+    var tile = vtzero.VectorTile.init(data);
+    while (try tile.nextLayer()) |layer| {
+        var mut_layer = layer;
+        try mut_layer.loadTables(allocator);
+        defer mut_layer.freeTables(allocator);
+        while (try mut_layer.nextFeature()) |feature| {
+            var mut_feature = feature;
+            while (try mut_feature.nextProperty()) |property| {
+                checksum +%= property.key().len;
+                checksum +%= @backingInt(try property.value().type());
+            }
+        }
+    }
+    return checksum;
+}
+
+const Mode = enum {
+    parse,
+    decode,
+    properties,
+
+    fn name(mode: Mode) []const u8 {
+        return switch (mode) {
+            .parse => "parse-only",
+            .decode => "parse+decode",
+            .properties => "properties",
+        };
+    }
+};
+
 pub fn main(init: std.process.Init.Minimal) !void {
     const io = std.Io.Threaded.global_single_threaded.io();
     const alloc = std.heap.page_allocator;
@@ -81,14 +115,18 @@ pub fn main(init: std.process.Init.Minimal) !void {
     defer args.deinit();
     _ = args.next();
 
-    var decode_mode = false;
+    var mode: Mode = .parse;
     var iters: usize = 1;
     var paths: std.ArrayList([]const u8) = .empty;
     defer paths.deinit(alloc);
 
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--decode")) {
-            decode_mode = true;
+            mode = .decode;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--properties")) {
+            mode = .properties;
             continue;
         }
         if (std.mem.eql(u8, arg, "--iters")) {
@@ -115,12 +153,17 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const t0 = std.Io.Clock.awake.now(io).nanoseconds;
     for (0..iters) |_| {
         for (buffers) |data| {
-            checksum +%= if (decode_mode) try parseTileBytesDecode(data) else try parseTileBytes(data);
+            checksum +%= switch (mode) {
+                .parse => try parseTileBytes(data),
+                .decode => try parseTileBytesDecode(data),
+                // A general-purpose allocator, like the C++ side's malloc.
+                .properties => try parseTileBytesProperties(std.heap.smp_allocator, data),
+            };
         }
     }
     const t1 = std.Io.Clock.awake.now(io).nanoseconds;
     const elapsed_ns: u64 = @intCast(t1 - t0);
 
     var stdout_w = std.Io.File.stdout().writerStreaming(io, &.{});
-    try stdout_w.interface.print("{s}\t{x}\t{d}\n", .{ mode, checksum, elapsed_ns });
+    try stdout_w.interface.print("{s}\t{x}\t{d}\n", .{ mode.name(), checksum, elapsed_ns });
 }

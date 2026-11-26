@@ -67,15 +67,45 @@ static std::uint64_t parse_tile_bytes_decode(const std::string& data) {
     return checksum;
 }
 
+// Read the key and value type of every property. vtzero builds each layer's
+// key and value tables on the first lookup.
+static std::uint64_t parse_tile_bytes_properties(const std::string& data) {
+    std::uint64_t checksum = 0;
+    vtzero::vector_tile tile{data};
+    while (auto layer = tile.next_layer()) {
+        while (auto feature = layer.next_feature()) {
+            while (auto property = feature.next_property()) {
+                checksum += static_cast<std::uint64_t>(property.key().size());
+                checksum += static_cast<std::uint64_t>(property.value().type());
+            }
+        }
+    }
+    return checksum;
+}
+
+enum class mode { parse, decode, properties };
+
+static const char* mode_name(mode m) {
+    switch (m) {
+        case mode::decode: return "parse+decode";
+        case mode::properties: return "properties";
+        default: return "parse-only";
+    }
+}
+
 int main(int argc, char** argv) {
-    bool decode = false;
+    mode m = mode::parse;
     std::size_t iters = 1;
     std::vector<std::string> paths;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--decode") {
-            decode = true;
+            m = mode::decode;
+            continue;
+        }
+        if (arg == "--properties") {
+            m = mode::properties;
             continue;
         }
         if (arg == "--iters") {
@@ -90,7 +120,7 @@ int main(int argc, char** argv) {
     }
 
     if (paths.empty()) {
-        std::cerr << "usage: bench-parse-mvt-cpp [--decode] [--iters N] <tile...>\n";
+        std::cerr << "usage: bench-parse-mvt-cpp [--decode | --properties] [--iters N] <tile...>\n";
         return 1;
     }
 
@@ -107,14 +137,18 @@ int main(int argc, char** argv) {
         const auto t0 = std::chrono::steady_clock::now();
         for (std::size_t i = 0; i < iters; ++i) {
             for (const auto& data : datas) {
-                checksum += decode ? parse_tile_bytes_decode(data) : parse_tile_bytes(data);
+                switch (m) {
+                    case mode::parse: checksum += parse_tile_bytes(data); break;
+                    case mode::decode: checksum += parse_tile_bytes_decode(data); break;
+                    case mode::properties: checksum += parse_tile_bytes_properties(data); break;
+                }
             }
         }
         const auto t1 = std::chrono::steady_clock::now();
         const auto elapsed_ns =
             std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
 
-        std::cout << (decode ? "parse+decode" : "parse-only")
+        std::cout << mode_name(m)
                   << '\t' << std::hex << checksum << std::dec
                   << '\t' << elapsed_ns << '\n';
     } catch (const std::exception& e) {
