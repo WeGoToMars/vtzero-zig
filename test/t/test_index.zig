@@ -255,6 +255,8 @@ test "add features using a key index" {
     var tile = vtzero.VectorTile.init(data);
     try std.testing.expectEqual(@as(usize, 1), try tile.countLayers());
     var layer = (try tile.nextLayer()).?;
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     try std.testing.expectEqual(@as(usize, 1), layer.numFeatures());
     var feature = (try layer.nextFeature()).?;
     try std.testing.expectEqual(@as(u64, 7), feature.id());
@@ -287,6 +289,8 @@ test "add features using a value index" {
     var tile = vtzero.VectorTile.init(data);
     try std.testing.expectEqual(@as(usize, 1), try tile.countLayers());
     var layer = (try tile.nextLayer()).?;
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     var feature = (try layer.nextFeature()).?;
     const prop = (try feature.nextProperty()).?;
     try std.testing.expectEqual(@as(i64, 12), try prop.value().sintValue());

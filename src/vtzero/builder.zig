@@ -151,8 +151,9 @@ pub const LayerBuilder = struct {
     }
 
     /// Copy a feature's id, geometry and properties (by content) from any
-    /// layer. To copy many features, load the source layer's tables first,
-    /// or use a `GeometryFeatureBuilder` with `copyPropertiesMapped`.
+    /// layer. The source layer needs loaded tables, or this returns
+    /// `error.TablesNotLoaded`; without them, use a `GeometryFeatureBuilder`
+    /// with `copyPropertiesMapped`.
     pub fn addFeature(self: *LayerBuilder, feature: Feature) !void {
         var fb = GeometryFeatureBuilder.init(self);
         defer fb.deinit();
@@ -398,7 +399,8 @@ pub const PointFeatureBuilder = struct {
         try self.common.addPropertyIndexes(idxs);
     }
 
-    /// See `LayerBuilder.addFeature` about performance.
+    /// Copy the properties of `feature` by content. Its layer needs loaded
+    /// tables; see `LayerBuilder.addFeature`.
     pub fn copyProperties(self: *PointFeatureBuilder, feature: Feature) !void {
         try self.common.copyProperties(feature);
     }
@@ -476,7 +478,8 @@ pub const LinestringFeatureBuilder = struct {
         try self.common.addPropertyIndexes(idxs);
     }
 
-    /// See `LayerBuilder.addFeature` about performance.
+    /// Copy the properties of `feature` by content. Its layer needs loaded
+    /// tables; see `LayerBuilder.addFeature`.
     pub fn copyProperties(self: *LinestringFeatureBuilder, feature: Feature) !void {
         try self.common.copyProperties(feature);
     }
@@ -568,7 +571,8 @@ pub const PolygonFeatureBuilder = struct {
         try self.common.addPropertyIndexes(idxs);
     }
 
-    /// See `LayerBuilder.addFeature` about performance.
+    /// Copy the properties of `feature` by content. Its layer needs loaded
+    /// tables; see `LayerBuilder.addFeature`.
     pub fn copyProperties(self: *PolygonFeatureBuilder, feature: Feature) !void {
         try self.common.copyProperties(feature);
     }
@@ -628,7 +632,8 @@ pub const GeometryFeatureBuilder = struct {
         try self.common.addPropertyIndexes(idxs);
     }
 
-    /// See `LayerBuilder.addFeature` about performance.
+    /// Copy the properties of `feature` by content. Its layer needs loaded
+    /// tables; see `LayerBuilder.addFeature`.
     pub fn copyProperties(self: *GeometryFeatureBuilder, feature: Feature) !void {
         try self.common.copyProperties(feature);
     }

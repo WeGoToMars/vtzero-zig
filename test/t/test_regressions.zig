@@ -149,10 +149,11 @@ test "loaded tables give the same properties as scanning" {
         var a = f1;
         var b = (try loaded.nextFeature()).?;
         try std.testing.expect(b.tables != null);
-        while (try a.nextProperty()) |pa| {
+        try std.testing.expectError(error.TablesNotLoaded, a.nextProperty());
+        while (try a.nextPropertyIndexes()) |idxs| {
             const pb = (try b.nextProperty()).?;
-            try std.testing.expectEqualStrings(pa.key(), pb.key());
-            try std.testing.expectEqualStrings(pa.value().data.?, pb.value().data.?);
+            try std.testing.expectEqualStrings(try scanned.key(idxs.key().value()), pb.key());
+            try std.testing.expectEqualStrings((try scanned.value(idxs.value().value())).data.?, pb.value().data.?);
         }
         try std.testing.expect((try b.nextProperty()) == null);
     }
@@ -169,13 +170,45 @@ test "loaded tables give the same properties as scanning" {
     try std.testing.expect(by_id.tables != null);
 }
 
+test "reading or copying properties without loaded tables is an error" {
+    const allocator = std.testing.allocator;
+    const src = try buildPropertyTile(allocator, 3);
+    defer allocator.free(src);
+    var layer = (try vtzero.VectorTile.init(src).getLayerByName("points")).?;
+    var feature = (try layer.nextFeature()).?;
+    try std.testing.expectError(error.TablesNotLoaded, feature.nextProperty());
+
+    var dst = vtzero.TileBuilder.init(allocator);
+    defer dst.deinit();
+    var lb = try dst.createLayerFromExisting(layer);
+    try std.testing.expectError(error.TablesNotLoaded, lb.addFeature(feature));
+    {
+        var fb = vtzero.PointFeatureBuilder.init(&lb);
+        defer fb.deinit();
+        try fb.addPoint(.{ .x = 1, .y = 1 });
+        try std.testing.expectError(error.TablesNotLoaded, fb.copyProperties(feature));
+    }
+
+    // The allocation-free path still works.
+    try std.testing.expectEqualStrings("name", try layer.key((try feature.nextPropertyIndexes()).?.key().value()));
+
+    // The failed copies left nothing behind, so the empty layer is dropped.
+    const out = try dst.serialize(allocator);
+    defer allocator.free(out);
+    try std.testing.expectEqual(@as(usize, 0), try vtzero.VectorTile.init(out).countLayers());
+}
+
 // --- Copying features ---
 
 fn expectSameFeatures(allocator: std.mem.Allocator, expected: vtzero.Layer, actual: vtzero.Layer) !void {
+    // Copies of a layer share its tables: only free the ones loaded here.
     var e = expected;
     var a = actual;
+    const e_owns = e.tables == null;
     try e.loadTables(allocator);
-    defer e.freeTables(allocator);
+    defer if (e_owns) e.freeTables(allocator);
+    try a.loadTables(allocator);
+    defer a.freeTables(allocator);
     while (try e.nextFeature()) |fe0| {
         var fe = fe0;
         var fa = (try a.nextFeature()).?;
@@ -195,7 +228,9 @@ test "addFeature into a new layer copies properties by content" {
     const allocator = std.testing.allocator;
     const src = try buildPropertyTile(allocator, 30);
     defer allocator.free(src);
-    const src_layer = (try vtzero.VectorTile.init(src).getLayerByName("points")).?;
+    var src_layer = (try vtzero.VectorTile.init(src).getLayerByName("points")).?;
+    try src_layer.loadTables(allocator);
+    defer src_layer.freeTables(allocator);
 
     var dst = vtzero.TileBuilder.init(allocator);
     defer dst.deinit();
@@ -214,7 +249,9 @@ test "addFeature copies properties the caller already iterated" {
     const allocator = std.testing.allocator;
     const src = try buildPropertyTile(allocator, 5);
     defer allocator.free(src);
-    const src_layer = (try vtzero.VectorTile.init(src).getLayerByName("points")).?;
+    var src_layer = (try vtzero.VectorTile.init(src).getLayerByName("points")).?;
+    try src_layer.loadTables(allocator);
+    defer src_layer.freeTables(allocator);
 
     var dst = vtzero.TileBuilder.init(allocator);
     defer dst.deinit();
@@ -235,7 +272,9 @@ test "createLayerFromExisting copies only the keys and values that are used" {
     const allocator = std.testing.allocator;
     const src = try buildPropertyTile(allocator, 30);
     defer allocator.free(src);
-    const src_layer = (try vtzero.VectorTile.init(src).getLayerByName("points")).?;
+    var src_layer = (try vtzero.VectorTile.init(src).getLayerByName("points")).?;
+    try src_layer.loadTables(allocator);
+    defer src_layer.freeTables(allocator);
 
     var dst = vtzero.TileBuilder.init(allocator);
     defer dst.deinit();
@@ -254,6 +293,8 @@ test "every feature builder can copy id and properties" {
     const src = try buildPropertyTile(allocator, 3);
     defer allocator.free(src);
     var src_layer = (try vtzero.VectorTile.init(src).getLayerByName("points")).?;
+    try src_layer.loadTables(allocator);
+    defer src_layer.freeTables(allocator);
     const feature = (try src_layer.nextFeature()).?;
 
     var dst = vtzero.TileBuilder.init(allocator);
@@ -282,6 +323,8 @@ test "every feature builder can copy id and properties" {
     const out = try dst.serialize(allocator);
     defer allocator.free(out);
     var layer = (try firstLayer(out));
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     while (try layer.nextFeature()) |f0| {
         var f = f0;
         try std.testing.expectEqual(feature.id(), f.id());
@@ -415,6 +458,8 @@ test "literal and other property value types" {
     const out = try tile.serialize(allocator);
     defer allocator.free(out);
     var layer = (try firstLayer(out));
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     var f = (try layer.nextFeature()).?;
     try std.testing.expectEqual(@as(i64, 42), try (try f.nextProperty()).?.value().intValue());
     try std.testing.expectEqual(@as(i64, -7), try (try f.nextProperty()).?.value().intValue());

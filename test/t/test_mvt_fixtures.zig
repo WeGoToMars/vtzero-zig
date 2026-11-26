@@ -624,6 +624,8 @@ test "MVT test 032: Layer with single feature with string property value" {
     try std.testing.expectEqual(@as(usize, 1), try tile.countLayers());
 
     var layer = (try tile.nextLayer()) orelse return error.MissingLayer;
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     try std.testing.expectEqual(@as(usize, 1), layer.numFeatures());
 
     var feature = (try layer.nextFeature()) orelse return error.MissingFeature;
@@ -659,6 +661,8 @@ test "MVT test 033: Layer with single feature with float property value" {
 
     try std.testing.expectEqual(@as(usize, 1), try tile.countLayers());
     var layer = (try tile.nextLayer()) orelse return error.MissingLayer;
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     try std.testing.expectEqual(@as(usize, 1), layer.numFeatures());
 
     var feature = (try layer.nextFeature()) orelse return error.MissingFeature;
@@ -677,6 +681,8 @@ test "MVT test 034: Layer with single feature with double property value" {
 
     try std.testing.expectEqual(@as(usize, 1), try tile.countLayers());
     var layer = (try tile.nextLayer()) orelse return error.MissingLayer;
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     try std.testing.expectEqual(@as(usize, 1), layer.numFeatures());
 
     var feature = (try layer.nextFeature()) orelse return error.MissingFeature;
@@ -695,6 +701,8 @@ test "MVT test 035: Layer with single feature with int property value" {
 
     try std.testing.expectEqual(@as(usize, 1), try tile.countLayers());
     var layer = (try tile.nextLayer()) orelse return error.MissingLayer;
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     try std.testing.expectEqual(@as(usize, 1), layer.numFeatures());
 
     var feature = (try layer.nextFeature()) orelse return error.MissingFeature;
@@ -713,6 +721,8 @@ test "MVT test 036: Layer with single feature with uint property value" {
 
     try std.testing.expectEqual(@as(usize, 1), try tile.countLayers());
     var layer = (try tile.nextLayer()) orelse return error.MissingLayer;
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     try std.testing.expectEqual(@as(usize, 1), layer.numFeatures());
 
     var feature = (try layer.nextFeature()) orelse return error.MissingFeature;
@@ -731,6 +741,8 @@ test "MVT test 037: Layer with single feature with sint property value" {
 
     try std.testing.expectEqual(@as(usize, 1), try tile.countLayers());
     var layer = (try tile.nextLayer()) orelse return error.MissingLayer;
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     try std.testing.expectEqual(@as(usize, 1), layer.numFeatures());
 
     var feature = (try layer.nextFeature()) orelse return error.MissingFeature;
@@ -801,6 +813,8 @@ test "MVT test 040: Feature has tags that point to non-existent Key in the layer
 
     try std.testing.expectEqual(@as(usize, 1), try tile.countLayers());
     var layer = (try tile.nextLayer()) orelse return error.MissingLayer;
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     try std.testing.expectEqual(@as(usize, 1), layer.numFeatures());
     var feature = (try layer.nextFeature()) orelse return error.MissingFeature;
     try std.testing.expectEqual(@as(usize, 1), feature.numProperties());
@@ -829,6 +843,8 @@ test "MVT test 041: Tags encoded as floats instead of as ints" {
 
     try std.testing.expectEqual(@as(usize, 1), try tile.countLayers());
     var layer = (try tile.nextLayer()) orelse return error.MissingLayer;
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     try std.testing.expectEqual(@as(usize, 1), layer.numFeatures());
     var feature = (try layer.nextFeature()) orelse return error.MissingFeature;
     try std.testing.expectError(error.IndexOutOfRange, feature.nextProperty());
@@ -842,6 +858,8 @@ test "MVT test 042: Feature has tags that point to non-existent Value in the lay
 
     try std.testing.expectEqual(@as(usize, 1), try tile.countLayers());
     var layer = (try tile.nextLayer()) orelse return error.MissingLayer;
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     try std.testing.expectEqual(@as(usize, 1), layer.numFeatures());
     var feature = (try layer.nextFeature()) orelse return error.MissingFeature;
     try std.testing.expectEqual(@as(usize, 1), feature.numProperties());
@@ -856,6 +874,8 @@ test "MVT test 043: A layer with six points that all share the same key but each
     try std.testing.expectEqual(@as(usize, 1), try tile.countLayers());
 
     var layer = (try tile.nextLayer()) orelse return error.MissingLayer;
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     try std.testing.expectEqual(@as(usize, 6), layer.numFeatures());
 
     var feature = (try layer.nextFeature()) orelse return error.MissingFeature;

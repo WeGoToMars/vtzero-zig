@@ -183,19 +183,17 @@ pub const Feature = struct {
         };
     }
 
-    /// Return the next property. Without loaded layer tables (see
-    /// `Layer.loadTables`) each call scans the layer's key and value fields.
+    /// Return the next property. Needs the layer's tables, loaded before
+    /// getting this feature, or returns `error.TablesNotLoaded`. Without
+    /// tables, use `nextPropertyIndexes` with `Layer.key` and `Layer.value`,
+    /// which scan the layer.
     pub fn nextProperty(self: *Feature) !?Property {
+        _ = self.layer_data orelse return error.InvalidFeature;
+        const tables = self.tables orelse return error.TablesNotLoaded;
         const idxs = (try self.nextPropertyIndexes()) orelse return null;
-        const ki = idxs.key().value();
-        const vi = idxs.value().value();
-        if (self.tables) |tables| {
-            return .{ .key_data = tables.keys[ki], .value_data = tables.values[vi] };
-        }
-        const layer_data = self.layer_data.?;
         return .{
-            .key_data = try tableEntry(layer_data, self.keys_offset, mvt.Layer.keys, ki),
-            .value_data = PropertyValue.init(try tableEntry(layer_data, self.values_offset, mvt.Layer.values, vi)),
+            .key_data = tables.keys[idxs.key().value()],
+            .value_data = tables.values[idxs.value().value()],
         };
     }
 };

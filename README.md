@@ -58,7 +58,7 @@ fn readTile(allocator: std.mem.Allocator, data: []const u8) !usize {
     var tile = vtzero.VectorTile.init(data);
     while (try tile.nextLayer()) |l| {
         var layer = l;
-        // Optional: makes property lookups constant-time.
+        // Reading properties needs the layer's tables.
         try layer.loadTables(allocator);
         defer layer.freeTables(allocator);
 
@@ -105,7 +105,7 @@ fn writeTile(allocator: std.mem.Allocator) ![]u8 {
 ## Differences from vtzero
 
 - **Errors.** Exceptions are Zig errors, grouped like vtzero's in `vtzero.FormatError`, `GeometryError`, `TypeError`, `VersionError` and `OutOfRangeError`. `vtzero.UsageError` covers misuse that vtzero only asserts against, such as using a feature builder after `commit`. Every public function returns a subset of `vtzero.Error`.
-- **Key and value tables.** vtzero builds a layer's key and value tables lazily. Here `Layer.loadTables` builds them, making `Layer.key`, `Layer.value` and property lookups constant-time, and `Layer.freeTables` frees them. Without tables every lookup scans the layer, which is quadratic when reading all properties.
+- **Key and value tables.** vtzero builds a layer's key and value tables on the first property lookup. Here you call `Layer.loadTables` before reading properties and `Layer.freeTables` when done. Without tables, `Feature.nextProperty`, `copyProperties` and `LayerBuilder.addFeature` return `error.TablesNotLoaded`: scanning the layer for every property is quadratic, 3–330× slower than vtzero on the benchmark tiles. For a few lookups without allocating, use `Feature.nextPropertyIndexes` with `Layer.key` and `Layer.value`; to copy properties without tables, use `copyPropertiesMapped`. Copies of a layer share its tables, so free them once. Loaded tables are read-only, so threads can share them.
 - **Memory.** The builders take an allocator once, in `TileBuilder.init`, and free everything in `deinit`. Feature builders need `deinit` too (it rolls back an uncommitted feature, like the C++ destructor). Layers added with `addExistingLayer` and geometries passed to `GeometryFeatureBuilder.setGeometry` are borrowed until the tile is serialized or the feature committed.
 - **Property values.** `addProperty` takes strings, bools, integers, floats, `vtzero.PropertyValue`, `vtzero.EncodedPropertyValue` or a `vtzero.IndexValue`. Unsupported types are compile errors. As in C++, an integer literal becomes an `int_value` (a `uint_value` if it only fits that), and `f32` and `f64` become `float_value` and `double_value`.
 
