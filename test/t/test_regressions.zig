@@ -335,6 +335,59 @@ test "every feature builder can copy id and properties" {
     }
 }
 
+test "a copy of properties that fails can be retried" {
+    const allocator = std.testing.allocator;
+    const src = try buildPropertyTile(allocator, 3);
+    defer allocator.free(src);
+    var src_layer = (try vtzero.VectorTile.init(src).getLayerByName("points")).?;
+    try src_layer.loadTables(allocator);
+    defer src_layer.freeTables(allocator);
+    const feature = (try src_layer.nextFeature()).?;
+
+    for ([_]bool{ false, true }) |mapped| {
+        // Fail each allocation the copy makes in turn, then retry.
+        var fail_after: usize = 0;
+        while (true) : (fail_after += 1) {
+            var failing = std.testing.FailingAllocator.init(allocator, .{});
+            var dst = vtzero.TileBuilder.init(failing.allocator());
+            defer dst.deinit();
+            var lb = try dst.createLayer("l", 2, 4096);
+            var mapper = try vtzero.PropertyMapper.init(allocator, src_layer, &lb);
+            defer mapper.deinit();
+            var fb = vtzero.PointFeatureBuilder.init(&lb);
+            defer fb.deinit();
+            try fb.addPoint(.{ .x = 1, .y = 1 });
+
+            failing.fail_index = failing.alloc_index + fail_after;
+            const first = if (mapped) fb.copyPropertiesMapped(feature, &mapper) else fb.copyProperties(feature);
+            failing.fail_index = std.math.maxInt(usize);
+            if (first) |_| {} else |err| {
+                try std.testing.expectEqual(error.OutOfMemory, err);
+                if (mapped) try fb.copyPropertiesMapped(feature, &mapper) else try fb.copyProperties(feature);
+            }
+            try fb.commit();
+
+            const out = try dst.serialize(allocator);
+            defer allocator.free(out);
+            var layer = (try firstLayer(out));
+            try std.testing.expectEqual(feature.numProperties(), (try layer.nextFeature()).?.numProperties());
+            if (!failing.has_induced_failure) break;
+        }
+        try std.testing.expect(fail_after > 0);
+    }
+}
+
+test "GeometryFeatureBuilder rejects an empty geometry" {
+    const allocator = std.testing.allocator;
+    var tile = vtzero.TileBuilder.init(allocator);
+    defer tile.deinit();
+    var lb = try tile.createLayer("l", 2, 4096);
+    var fb = vtzero.GeometryFeatureBuilder.init(&lb);
+    defer fb.deinit();
+    try std.testing.expectError(error.EmptyGeometry, fb.setGeometry(.{ .data = &.{}, .geom_type = .POINT }));
+    try std.testing.expectError(error.GeometryNotSet, fb.commit());
+}
+
 test "PropertyMapper rejects an index outside its layer" {
     const allocator = std.testing.allocator;
     const src = try buildPropertyTile(allocator, 1);
@@ -371,11 +424,10 @@ test "point builder rejects a second addPoint or addPoints" {
     try std.testing.expectError(error.InvalidBuilderState, fb2.addPoint(.{ .x = 5, .y = 5 }));
 }
 
-test "coordinates far apart round-trip" {
+test "coordinate deltas outside the i32 range are rejected" {
     const allocator = std.testing.allocator;
     const min = std.math.minInt(i32);
     const max = std.math.maxInt(i32);
-    const points = [_]Point{ .{ .x = min, .y = max }, .{ .x = max, .y = min }, .{ .x = min, .y = min } };
 
     var tile = vtzero.TileBuilder.init(allocator);
     defer tile.deinit();
@@ -383,7 +435,25 @@ test "coordinates far apart round-trip" {
     {
         var fb = vtzero.LinestringFeatureBuilder.init(&lb);
         defer fb.deinit();
-        try fb.addLinestringFromContainer(&points);
+        try fb.addLinestring(3);
+        // Deltas of exactly maxInt and minInt are fine.
+        try fb.setPoint(.{ .x = max, .y = min });
+        try fb.setPoint(.{ .x = -1, .y = -1 });
+        // -1 to maxInt is 2^31, which a wrapping encoder would write as
+        // -2^31 and other decoders would read as a different point.
+        try std.testing.expectError(error.CoordinateDeltaTooLarge, fb.setPoint(.{ .x = max, .y = 0 }));
+        try std.testing.expectError(error.CoordinateDeltaTooLarge, fb.setPoint(.{ .x = 0, .y = max }));
+        // The rejected points didn't move the cursor or use up the linestring.
+        try fb.setPoint(.{ .x = 0, .y = 0 });
+        try fb.commit();
+    }
+    {
+        var fb = vtzero.PointFeatureBuilder.init(&lb);
+        defer fb.deinit();
+        try fb.addPoints(2);
+        try fb.setPoint(.{ .x = min, .y = 0 });
+        try std.testing.expectError(error.CoordinateDeltaTooLarge, fb.setPoint(.{ .x = 0, .y = 0 }));
+        try fb.setPoint(.{ .x = -1, .y = 0 });
         try fb.commit();
     }
     const out = try tile.serialize(allocator);
@@ -400,7 +470,7 @@ test "coordinates far apart round-trip" {
     var layer = (try firstLayer(out));
     var c = Collect{};
     try vtzero.decodeLinestringGeometry((try layer.nextFeature()).?.geometry(), &c);
-    try std.testing.expectEqualSlices(Point, &points, &c.points);
+    try std.testing.expectEqualSlices(Point, &.{ .{ .x = max, .y = min }, .{ .x = -1, .y = -1 }, .{ .x = 0, .y = 0 } }, &c.points);
 }
 
 test "a rejected point does not use up the geometry" {

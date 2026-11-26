@@ -104,8 +104,8 @@ fn writeTile(allocator: std.mem.Allocator) ![]u8 {
 
 ## Differences from vtzero
 
-- **Errors.** Exceptions are Zig errors, grouped like vtzero's in `vtzero.FormatError`, `GeometryError`, `TypeError`, `VersionError` and `OutOfRangeError`. `vtzero.UsageError` covers misuse that vtzero only asserts against, such as using a feature builder after `commit`. Every public function returns a subset of `vtzero.Error`.
-- **Key and value tables.** vtzero builds a layer's key and value tables on the first property lookup. Here you call `Layer.loadTables` before reading properties and `Layer.freeTables` when done. Without tables, `Feature.nextProperty`, `copyProperties` and `LayerBuilder.addFeature` return `error.TablesNotLoaded`: scanning the layer for every property is quadratic, 3–330× slower than vtzero on the benchmark tiles. For a few lookups without allocating, use `Feature.nextPropertyIndexes` with `Layer.key` and `Layer.value`; to copy properties without tables, use `copyPropertiesMapped`. Copies of a layer share its tables, so free them once. Loaded tables are read-only, so threads can share them.
+- **Errors.** Exceptions are Zig errors, grouped like vtzero's in `vtzero.FormatError`, `GeometryError`, `TypeError`, `VersionError` and `OutOfRangeError`. `vtzero.UsageError` covers misuse that vtzero only asserts against, such as using a feature builder after `commit`. Every public function returns a subset of `vtzero.Error`; the geometry decoders also pass on your handler's errors.
+- **Key and value tables.** vtzero builds a layer's key and value tables on the first property lookup. Here you call `Layer.loadTables` before reading properties and `Layer.freeTables` when done. Without tables, `Feature.nextProperty`, `copyProperties` and `LayerBuilder.addFeature` return `error.TablesNotLoaded`: scanning the layer for every property is quadratic, 3–330× slower than vtzero on the benchmark tiles. For a few lookups without allocating, use `Feature.nextPropertyIndexes` with `Layer.key` and `Layer.value`; to copy properties without tables, use `copyPropertiesMapped`. Copies of a layer share its tables, so free them once, after the last copy is done. Loaded tables are read-only, so threads can share them, but each thread must iterate its own copy of a layer or feature.
 - **Memory.** The builders take an allocator once, in `TileBuilder.init`, and free everything in `deinit`. Feature builders need `deinit` too (it rolls back an uncommitted feature, like the C++ destructor). Layers added with `addExistingLayer` and geometries passed to `GeometryFeatureBuilder.setGeometry` are borrowed until the tile is serialized or the feature committed.
 - **Property values.** `addProperty` takes strings, bools, integers, floats, `vtzero.PropertyValue`, `vtzero.EncodedPropertyValue` or a `vtzero.IndexValue`. Unsupported types are compile errors. As in C++, an integer literal becomes an `int_value` (a `uint_value` if it only fits that), and `f32` and `f64` become `float_value` and `double_value`.
 
@@ -117,7 +117,10 @@ The tests use the test data and [mvt-fixtures](https://github.com/mapbox/mvt-fix
 git clone https://github.com/mapbox/vtzero.git vtzero
 git -C vtzero checkout d4e8e099a32c37dfb54c04539ce73851bbe35917
 git -C vtzero submodule update --init --recursive
+git clone --depth 1 --branch v1.8.1 https://github.com/mapbox/protozero.git vtzero/third_party/protozero
 ```
+
+protozero provides test data for the protobuf tests and headers for the C++ benchmarks.
 
 Then:
 
@@ -131,11 +134,7 @@ zig build coverage                    # tests under kcov (Linux)
 
 ## Performance benchmarks
 
-`zig build bench` compares this library with vtzero; the code is in [benchmark](/benchmark/). The C++ side also needs [protozero](https://github.com/mapbox/protozero) in `vtzero/third_party/protozero`:
-
-```sh
-git clone --depth 1 --branch v1.8.1 https://github.com/mapbox/protozero.git vtzero/third_party/protozero
-```
+`zig build bench` compares this library with vtzero; the code is in [benchmark](/benchmark/). It needs the checkouts from [Testing](#testing).
 
 It runs three modes on the real-world tilesets of [mvt-fixtures](https://github.com/mapbox/mvt-fixtures) and checks that both implementations compute the same checksum:
 

@@ -22,8 +22,6 @@ pub const LayerRef = struct {
     data: []const u8,
     key_table_size: usize,
     value_table_size: usize,
-    keys_offset: usize = 0,
-    values_offset: usize = 0,
     tables: ?*const LayerTables = null,
 };
 
@@ -32,11 +30,7 @@ pub const Feature = struct {
     layer_data: ?[]const u8 = null,
     key_table_size: usize = 0,
     value_table_size: usize = 0,
-    /// Offsets of the first `keys` and `values` fields in `layer_data`.
-    /// Lookups without `tables` start scanning there.
-    keys_offset: usize = 0,
-    values_offset: usize = 0,
-    /// Set if the layer had its tables loaded; makes lookups constant time.
+    /// Set if the layer had its tables loaded; `nextProperty` needs them.
     tables: ?*const LayerTables = null,
 
     id_value: u64 = 0,
@@ -62,8 +56,6 @@ pub const Feature = struct {
             .layer_data = layer.data,
             .key_table_size = layer.key_table_size,
             .value_table_size = layer.value_table_size,
-            .keys_offset = layer.keys_offset,
-            .values_offset = layer.values_offset,
             .tables = layer.tables,
         };
         var properties_seen = false;
