@@ -4,11 +4,16 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  MAPBOX_VTZERO_REV: d4e8e099a32c37dfb54c04539ce73851bbe35917
+  PROTOZERO_REF: v1.8.1
+
 jobs:
   benchmark:
     runs-on: ubuntu-latest
-    env:
-      MAPBOX_VTZERO_REV: d4e8e099a32c37dfb54c04539ce73851bbe35917
     steps:
       - uses: actions/checkout@v6
       - name: Clone mapbox/vtzero (test data + mvt-fixtures + protozero submodules)
@@ -19,7 +24,8 @@ jobs:
           rm -rf vtzero/.git
       - name: Clone mapbox/protozero (headers + test data)
         run: |
-          git clone --depth 1 https://github.com/mapbox/protozero.git vtzero/third_party/protozero
+          git clone --depth 1 --branch "$PROTOZERO_REF" https://github.com/mapbox/protozero.git vtzero/third_party/protozero
+      # Installs the minimum_zig_version from build.zig.zon.
       - uses: mlugg/setup-zig@v2
       - name: Cache Zig
         uses: actions/cache@v5
@@ -27,9 +33,9 @@ jobs:
           path: |
             ~/.cache/zig
             .zig-cache
-          key: ${{ runner.os }}-zig-${{ hashFiles('build.zig.zon') }}
+          key: ${{ runner.os }}-zig-bench-${{ hashFiles('build.zig.zon', 'build.zig', 'src/**/*.zig', 'benchmark/**') }}
           restore-keys: |
-            ${{ runner.os }}-zig-
+            ${{ runner.os }}-zig-bench-
       - name: Run summary benchmarks
         run: zig build bench
       - name: Run single-tile parse sub-step benchmarks
