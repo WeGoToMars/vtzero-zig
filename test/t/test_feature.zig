@@ -60,6 +60,8 @@ test "iterate over all properties of a feature" {
     defer std.testing.allocator.free(data);
     const tile = vtzero.VectorTile.init(data);
     var layer = (try tile.getLayerByName("bridge")).?;
+    try layer.loadTables(std.testing.allocator);
+    defer layer.freeTables(std.testing.allocator);
     var feature = (try layer.nextFeature()).?;
 
     var count: usize = 0;
@@ -80,6 +82,8 @@ test "iterate over some properties of a feature" {
     defer std.testing.allocator.free(data);
     const tile = vtzero.VectorTile.init(data);
     var layer = (try tile.getLayerByName("bridge")).?;
+    try layer.loadTables(std.testing.allocator);
+    defer layer.freeTables(std.testing.allocator);
     var feature = (try layer.nextFeature()).?;
 
     // external iterator
@@ -234,7 +238,7 @@ const inflated_key_table_size: usize = 10;
 const key_index_past_single_key: u8 = 5;
 const value_index_past_single_value: u8 = 5;
 
-test "[zig] nextProperty keyFromLayerData IndexOutOfRange when key index exceeds keys present" {
+test "[zig] nextProperty needs tables; tableEntry IndexOutOfRange when key index exceeds keys present" {
     const packed_tags_len: u8 = 2;
     const feat = [_]u8{
         protobufFieldKeyByte(mvt.Feature.tags, .length_delimited),
@@ -243,10 +247,11 @@ test "[zig] nextProperty keyFromLayerData IndexOutOfRange when key index exceeds
         0x00, // value index 0
     } ++ min_feature_geom;
     var feature = try vtzero.Feature.init(&test_layer_one_key_one_value, inflated_key_table_size, 1, &feat);
-    try std.testing.expectError(error.IndexOutOfRange, feature.nextProperty());
+    try std.testing.expectError(error.TablesNotLoaded, feature.nextProperty());
+    try std.testing.expectError(error.IndexOutOfRange, vtzero.feature.tableEntry(&test_layer_one_key_one_value, 0, mvt.Layer.keys, key_index_past_single_key));
 }
 
-test "[zig] nextProperty valueFromLayerData IndexOutOfRange when value index exceeds values present" {
+test "[zig] nextProperty needs tables; tableEntry IndexOutOfRange when value index exceeds values present" {
     const packed_tags_len: u8 = 2;
     const feat = [_]u8{
         protobufFieldKeyByte(mvt.Feature.tags, .length_delimited),
@@ -255,5 +260,6 @@ test "[zig] nextProperty valueFromLayerData IndexOutOfRange when value index exc
         value_index_past_single_value,
     } ++ min_feature_geom;
     var feature = try vtzero.Feature.init(&test_layer_one_key_one_value, 1, inflated_key_table_size, &feat);
-    try std.testing.expectError(error.IndexOutOfRange, feature.nextProperty());
+    try std.testing.expectError(error.TablesNotLoaded, feature.nextProperty());
+    try std.testing.expectError(error.IndexOutOfRange, vtzero.feature.tableEntry(&test_layer_one_key_one_value, 0, mvt.Layer.values, value_index_past_single_value));
 }

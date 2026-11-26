@@ -79,6 +79,8 @@ pub const UsageError = error{
     /// Feature builder used after `commit` or `rollback`.
     FeatureBuilderFinalized,
     TooManyTableEntries,
+    /// The feature's layer has no tables loaded; see `Layer.loadTables`.
+    TablesNotLoaded,
     /// `TileBuilder.serializeBounded` was given too small a buffer.
     BufferTooSmall,
 };

@@ -127,10 +127,15 @@ pub const Layer = struct {
         return values;
     }
 
-    /// Build the key and value tables, making `key`, `value` and the
-    /// properties of features returned afterwards constant-time lookups.
-    /// Free them with `freeTables`, using the same allocator, when neither
-    /// the layer nor its features are used anymore.
+    /// Build the key and value tables. `Feature.nextProperty`,
+    /// `copyProperties` and `LayerBuilder.addFeature` need them, and they
+    /// make `key` and `value` constant-time.
+    ///
+    /// Copies of the layer made afterwards, and their features, share the
+    /// tables: free them once with `freeTables`, using the same allocator,
+    /// after the last use.
+    ///
+    /// The tables are read-only, so threads can share them.
     pub fn loadTables(self: *Layer, allocator: std.mem.Allocator) !void {
         if (self.tables != null) return;
         // Features hold a pointer to the tables, which keeps them small.
@@ -150,7 +155,8 @@ pub const Layer = struct {
         self.tables = null;
     }
 
-    /// Look up a key by table index.
+    /// Look up a key by table index: constant-time with loaded tables,
+    /// otherwise a scan of the layer.
     pub fn key(self: Layer, index: u32) ![]const u8 {
         const data = self.data orelse return error.InvalidLayer;
         if (index >= self.key_table_size_value) return error.IndexOutOfRange;
@@ -158,7 +164,7 @@ pub const Layer = struct {
         return feature_mod.tableEntry(data, self.keys_offset, mvt.Layer.keys, index);
     }
 
-    /// Look up a value by table index.
+    /// Look up a value by table index; see `key`.
     pub fn value(self: Layer, index: u32) !PropertyValue {
         const data = self.data orelse return error.InvalidLayer;
         if (index >= self.value_table_size_value) return error.IndexOutOfRange;

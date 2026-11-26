@@ -27,6 +27,8 @@ test "property map" {
     var vt = vtzero.VectorTile.init(data);
     try std.testing.expectEqual(@as(usize, 1), try vt.countLayers());
     var layer = (try vt.nextLayer()).?;
+    try layer.loadTables(allocator);
+    defer layer.freeTables(allocator);
     try std.testing.expect(layer.valid());
     try std.testing.expectEqual(@as(usize, 1), layer.numFeatures());
 

@@ -478,6 +478,8 @@ test "Copy tile" {
     while (try tile.nextLayer()) |layer| {
         var lbuilder = try tbuilder.createLayerFromExisting(layer);
         var ml = layer;
+        try ml.loadTables(allocator);
+        defer ml.freeTables(allocator);
         while (try ml.nextFeature()) |feat| {
             try lbuilder.addFeature(feat);
         }
@@ -500,6 +502,8 @@ test "Copy tile using geometry_feature_builder" {
     while (try tile.nextLayer()) |layer| {
         var lbuilder = try tbuilder.createLayerFromExisting(layer);
         var ml = layer;
+        try ml.loadTables(allocator);
+        defer ml.freeTables(allocator);
         while (try ml.nextFeature()) |feat| {
             var fbuilder = vtzero.GeometryFeatureBuilder.init(&lbuilder);
             defer fbuilder.deinit();
@@ -559,6 +563,8 @@ test "Copy only point geometries using geometry_feature_builder" {
     while (try tile.nextLayer()) |layer| {
         var lbuilder = try tbuilder.createLayerFromExisting(layer);
         var ml = layer;
+        try ml.loadTables(allocator);
+        defer ml.freeTables(allocator);
         while (try ml.nextFeature()) |feat| {
             var fbuilder = vtzero.GeometryFeatureBuilder.init(&lbuilder);
             defer fbuilder.deinit();
@@ -604,6 +610,8 @@ test "Copy only point geometries using point_feature_builder" {
     while (try tile.nextLayer()) |layer| {
         var lbuilder = try tbuilder.createLayerFromExisting(layer);
         var ml = layer;
+        try ml.loadTables(allocator);
+        defer ml.freeTables(allocator);
         while (try ml.nextFeature()) |feat| {
             var fbuilder = vtzero.PointFeatureBuilder.init(&lbuilder);
             defer fbuilder.deinit();
