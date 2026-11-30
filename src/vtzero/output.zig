@@ -9,8 +9,8 @@ pub fn propertyValueTypeName(value_type: types.PropertyValueType) []const u8 {
     return types.propertyValueTypeName(value_type);
 }
 
-/// The helpers below write into `buf` and return the text, or
-/// `error.BufferTooSmall`.
+// The helpers below write into `buf` and return the formatted slice, or
+// `error.BufferTooSmall`.
 pub const FormatBufferError = error{BufferTooSmall};
 
 fn print(buf: []u8, comptime fmt: []const u8, args: anytype) FormatBufferError![]const u8 {

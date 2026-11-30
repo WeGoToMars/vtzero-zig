@@ -40,7 +40,7 @@ pub const Table = struct {
         }
     };
 
-    /// Lets the index be searched with plain bytes.
+    /// Allow looking up table entries by raw byte slice.
     const BytesContext = struct {
         data: []const u8,
 
@@ -65,7 +65,7 @@ pub const Table = struct {
     /// Append `bytes` as a new entry without checking for duplicates.
     /// Either the entry is added completely or the table is left unchanged.
     fn append(self: *Table, allocator: std.mem.Allocator, bytes: []const u8) !IndexValue {
-        // maxInt(u32) is the "invalid" sentinel of IndexValue.
+        // maxInt(u32) is reserved as IndexValue's invalid sentinel.
         if (self.count == std.math.maxInt(u32)) return error.TooManyTableEntries;
 
         const key = pbf.fieldKey(self.tag, .length_delimited);
@@ -264,8 +264,8 @@ pub const LayerBuilderImpl = struct {
         return self.data.items.len + self.keys.data.items.len + self.values.data.items.len;
     }
 
-    /// Upper bound of the bytes `appendTo` writes. Layers without features
-    /// are not written at all (as in vtzero).
+    /// Upper bound on the byte length written by `appendTo`. Layers without
+    /// features are not written at all (as in vtzero).
     pub fn estimatedSize(self: *const LayerBuilderImpl) usize {
         if (self.num_features == 0) return 0;
         return self.payloadLen() + 1 + pbf.max_varint_len;

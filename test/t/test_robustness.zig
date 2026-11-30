@@ -1,5 +1,5 @@
-//! Decoding corrupted tiles must return errors, not crash. In Debug and
-//! ReleaseSafe builds every integer overflow or out-of-bounds access in the
+//! Corrupted tiles must return errors rather than crash. In Debug and
+//! ReleaseSafe builds, any integer overflow or out-of-bounds access in the
 //! decoder would panic here.
 
 const std = @import("std");
@@ -22,7 +22,7 @@ fn mutate(random: std.Random, tile: []const u8, buf: []u8) []u8 {
     return out;
 }
 
-/// Small real-world tiles with points, lines, polygons and many value types.
+/// Small real-world tiles with points, lines, polygons, and many value types.
 const tiles = [_][]const u8{
     "vtzero/test/mvt-fixtures/real-world/norway/12-2172-1071.mvt",
     "vtzero/test/mvt-fixtures/real-world/osm-qa-astana/12-2861-1366.mvt",
@@ -31,7 +31,7 @@ const tiles = [_][]const u8{
     "vtzero/test/mvt-fixtures/real-world/bangkok/12-3188-1888.mvt",
 };
 
-test "corrupted tiles give errors, not crashes" {
+test "corrupted tiles return errors instead of panicking" {
     const allocator = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(0x5eed);
     for (tiles) |path| {

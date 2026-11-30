@@ -77,7 +77,7 @@ pub const TileBuilder = struct {
         return .{ .layer = layer };
     }
 
-    /// Create an empty layer with the name, version and extent of `layer`.
+    /// Create an empty layer with the name, version, and extent of `layer`.
     pub fn createLayerFromExisting(self: *TileBuilder, layer: Layer) !LayerBuilder {
         if (!layer.valid()) return error.InvalidLayer;
         return self.createLayer(layer.name(), layer.version(), layer.extent());
@@ -150,10 +150,10 @@ pub const LayerBuilder = struct {
         return self.layer.addValue(value.data());
     }
 
-    /// Copy a feature's id, geometry and properties (by content) from any
-    /// layer. The source layer needs loaded tables, or this returns
-    /// `error.TablesNotLoaded`; without them, use a `GeometryFeatureBuilder`
-    /// with `copyPropertiesMapped`.
+    /// Copy a feature's id, geometry, and properties by value into this layer.
+    /// Requires `Layer.loadTables` on the source layer (returns
+    /// `error.TablesNotLoaded` otherwise). Without tables, use
+    /// `GeometryFeatureBuilder` with `copyPropertiesMapped`.
     pub fn addFeature(self: *LayerBuilder, feature: Feature) !void {
         var fb = GeometryFeatureBuilder.init(self);
         defer fb.deinit();
@@ -224,8 +224,8 @@ const FeatureBuilderCommon = struct {
         if (feature.hasId()) try self.setId(feature.id());
     }
 
-    /// Return the command list, creating it if needed. Geometry has to be
-    /// complete before properties are added.
+    /// Return the geometry command list, creating it if needed. Fails if
+    /// properties have already been added.
     fn commands(self: *FeatureBuilderCommon) !*std.ArrayList(u32) {
         try self.checkBuilding();
         if (self.tags.items.len != 0) return error.InvalidBuilderState;
@@ -240,7 +240,7 @@ const FeatureBuilderCommon = struct {
     fn appendCommands(self: *FeatureBuilderCommon, ints: []const u32) !void {
         const list = try self.commands();
         list.appendSlice(self.allocator(), ints) catch |err| {
-            // Don't leave an empty geometry behind, so the call can be retried.
+            // Clear empty geometry on failure so the caller can retry.
             if (list.items.len == 0) self.geometry = null;
             return err;
         };
@@ -265,7 +265,7 @@ const FeatureBuilderCommon = struct {
         return std.math.cast(i32, @as(i64, to) - from) orelse error.CoordinateDeltaTooLarge;
     }
 
-    /// Check that a geometry part (multipoint, linestring or ring) of
+    /// Check that a geometry part (multipoint, linestring, or ring) of
     /// `count` points can start now.
     fn checkPart(self: *FeatureBuilderCommon, count: u32, min_count: u32) !void {
         if (count < min_count or count > max_points) return error.InvalidGeometryCount;
@@ -285,9 +285,8 @@ const FeatureBuilderCommon = struct {
 
     fn addProperty(self: *FeatureBuilderCommon, key: anytype, value: anytype) !void {
         try self.checkCanAddProperty();
-        // Check everything that can be wrong with the arguments before
-        // adding anything to the layer, so that only an allocation failure
-        // can leave an orphaned key or value behind.
+        // Validate arguments and reserve tag capacity before mutating the layer,
+        // so only OOM can leave an unused key or value.
         try self.tags.ensureUnusedCapacity(self.allocator(), 2);
         if (@TypeOf(key) == IndexValue) try checkIndex(key, self.layer.numKeys());
         if (@TypeOf(value) == IndexValue) try checkIndex(value, self.layer.numValues());
@@ -369,15 +368,15 @@ pub const PointFeatureBuilder = struct {
         try self.common.copyId(feature);
     }
 
-    /// Add a single point. Can only be called once, instead of `addPoints`.
+    /// Add a single point. Cannot be combined with `addPoints`.
     pub fn addPoint(self: *PointFeatureBuilder, point: Point) !void {
         try self.common.checkBuilding();
         if (self.common.geometry != null) return error.InvalidBuilderState;
         try self.common.appendPoint(&.{commandMoveTo(1)}, point, &.{});
     }
 
-    /// Start a multipoint of `count` points, set with `setPoint`. Can only
-    /// be called once, instead of `addPoint`.
+    /// Start a multipoint of `count` points, set with `setPoint`. Cannot be
+    /// combined with `addPoint`.
     pub fn addPoints(self: *PointFeatureBuilder, count: u32) !void {
         try self.common.checkBuilding();
         if (self.common.geometry != null) return error.InvalidBuilderState;
@@ -410,8 +409,8 @@ pub const PointFeatureBuilder = struct {
         try self.common.addPropertyIndexes(idxs);
     }
 
-    /// Copy the properties of `feature` by content, all or none on error.
-    /// Its layer needs loaded tables; see `LayerBuilder.addFeature`.
+    /// Copy feature properties by value (atomic on error). Requires loaded
+    /// tables on the source layer; see `LayerBuilder.addFeature`.
     pub fn copyProperties(self: *PointFeatureBuilder, feature: Feature) !void {
         try self.common.copyProperties(feature);
     }
@@ -489,8 +488,8 @@ pub const LinestringFeatureBuilder = struct {
         try self.common.addPropertyIndexes(idxs);
     }
 
-    /// Copy the properties of `feature` by content, all or none on error.
-    /// Its layer needs loaded tables; see `LayerBuilder.addFeature`.
+    /// Copy feature properties by value (atomic on error). Requires loaded
+    /// tables on the source layer; see `LayerBuilder.addFeature`.
     pub fn copyProperties(self: *LinestringFeatureBuilder, feature: Feature) !void {
         try self.common.copyProperties(feature);
     }
@@ -582,8 +581,8 @@ pub const PolygonFeatureBuilder = struct {
         try self.common.addPropertyIndexes(idxs);
     }
 
-    /// Copy the properties of `feature` by content, all or none on error.
-    /// Its layer needs loaded tables; see `LayerBuilder.addFeature`.
+    /// Copy feature properties by value (atomic on error). Requires loaded
+    /// tables on the source layer; see `LayerBuilder.addFeature`.
     pub fn copyProperties(self: *PolygonFeatureBuilder, feature: Feature) !void {
         try self.common.copyProperties(feature);
     }
@@ -645,8 +644,8 @@ pub const GeometryFeatureBuilder = struct {
         try self.common.addPropertyIndexes(idxs);
     }
 
-    /// Copy the properties of `feature` by content, all or none on error.
-    /// Its layer needs loaded tables; see `LayerBuilder.addFeature`.
+    /// Copy feature properties by value (atomic on error). Requires loaded
+    /// tables on the source layer; see `LayerBuilder.addFeature`.
     pub fn copyProperties(self: *GeometryFeatureBuilder, feature: Feature) !void {
         try self.common.copyProperties(feature);
     }
@@ -729,6 +728,6 @@ fn resolveValue(layer: *LayerBuilderImpl, value: anytype) !IndexValue {
             @compileError("property values hold f32 or f64, got " ++ @typeName(T)),
         else => @compileError("unsupported property value type " ++ @typeName(T) ++
             "; expected a string, bool, integer, float, vtzero.PropertyValue, " ++
-            "vtzero.EncodedPropertyValue or vtzero.IndexValue"),
+            "vtzero.EncodedPropertyValue, or vtzero.IndexValue"),
     });
 }

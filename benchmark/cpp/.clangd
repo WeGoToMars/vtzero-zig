@@ -6,6 +6,6 @@ CompileFlags:
     - -I../../vtzero/third_party/protozero/include
 
 Diagnostics:
-  # The vendored upstream code can be noisy; keep focus on this repo's code.
+  # Suppress noisy diagnostics in vendored headers.
   Suppress:
     - "misc-include-cleaner"

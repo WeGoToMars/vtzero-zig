@@ -5,7 +5,7 @@ const mvt = @import("mvt_schema.zig");
 
 pub const PropertyValueType = types.PropertyValueType;
 
-/// Owning encoded property value in vector tile value-message format.
+/// Heap-allocated encoded `Value` message.
 pub const EncodedPropertyValue = struct {
     allocator: std.mem.Allocator,
     data_bytes: []u8,
@@ -63,12 +63,12 @@ pub const EncodedPropertyValue = struct {
     }
 };
 
-/// Room for any non-string value message: a one-byte field key plus a
-/// varint of up to 10 bytes (or an 8-byte double).
+/// Stack buffer large enough for any scalar `Value` message (1-byte key +
+/// up to 10-byte varint or 8-byte double).
 pub const ScalarBuffer = [1 + pbf.max_varint_len]u8;
 
 // Non-allocating encoders. Each writes one value message into `buf` and
-// returns the encoded bytes, which point into `buf`.
+// returns a slice into `buf`.
 
 pub fn encodeFloat(buf: *ScalarBuffer, value: f32) []const u8 {
     buf[0] = @intCast(pbf.fieldKey(mvt.Value.float_value, .fixed32));

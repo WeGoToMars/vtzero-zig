@@ -47,7 +47,7 @@ pub fn decodeLengthDelimitedAt(data: []const u8, pos: *usize) ![]const u8 {
     return skipBytes(data, pos, len);
 }
 
-/// Advance past a field value of wire type `wt_num` without materializing it.
+/// Skip past a field value of wire type `wt_num`.
 pub inline fn skipFieldValueAt(data: []const u8, pos: *usize, wt_num: u3) !void {
     switch (wt_num) {
         @backingInt(WireType.varint) => {
@@ -96,7 +96,7 @@ pub const Reader = struct {
         return null;
     }
 
-    /// Returns the next field in message order.
+    /// Return the next field in message order.
     /// `field.data` is always the raw bytes for that field value.
     pub fn next(self: *Reader) !?Field {
         const data = self.data;
@@ -218,7 +218,7 @@ pub const PackedUInt32Iterator = struct {
         return .{ .data = data };
     }
 
-    /// Returns the next unpacked integer from the packed sequence.
+    /// Return the next unpacked integer from the packed sequence.
     pub fn next(self: *PackedUInt32Iterator) !?u32 {
         if (self.pos >= self.data.len) return null;
         const value = try decodeVarintAt(self.data, &self.pos);
@@ -299,7 +299,7 @@ pub const SliceWriter = struct {
     }
 };
 
-/// Append `value` as a varint. `writer` is a `ListWriter`, a `*SliceWriter`
+/// Append `value` as a varint. `writer` is a `ListWriter`, a `*SliceWriter`,
 /// or anything else with `append(u8)` and `appendSlice([]const u8)`.
 pub fn appendVarint(writer: anytype, value: u64) !void {
     var buf: [max_varint_len]u8 = undefined;

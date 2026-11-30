@@ -11,13 +11,12 @@ pub const Property = struct {
         return self.key_data != null;
     }
 
-    /// Returns the property key bytes.
-    /// Empty for invalid/default properties.
+    /// Return the property key bytes, or `""` for invalid/default properties.
     pub fn key(self: Property) []const u8 {
         return self.key_data orelse "";
     }
 
-    /// Returns the property value view.
+    /// Return the property value view.
     pub fn value(self: Property) PropertyValue {
         return self.value_data;
     }

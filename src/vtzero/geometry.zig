@@ -233,7 +233,7 @@ fn resultOrVoid(handler: anytype) HandlerResultType(@TypeOf(handler)) {
     }
 }
 
-/// Call a handler method if it exists, supporting both fallible and infallible signatures.
+/// Call handler method `name` if declared, propagating errors if it returns an error union.
 fn callMaybe(handler: anytype, comptime name: []const u8, args: anytype) !void {
     const base = baseType(@TypeOf(handler));
     if (@hasDecl(base, name)) {
@@ -249,7 +249,7 @@ fn callMaybe(handler: anytype, comptime name: []const u8, args: anytype) !void {
     }
 }
 
-/// Call `ring_end` with either ring classification or signed area/2.
+/// Call `ring_end` with either `RingType` or the signed area (clamped to `i64`).
 fn ringEnd(handler: anytype, area2: i128) !void {
     const handler_type = baseType(@TypeOf(handler));
     if (!@hasDecl(handler_type, "ring_end")) return;

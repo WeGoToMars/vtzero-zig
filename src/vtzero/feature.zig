@@ -17,7 +17,7 @@ pub const LayerTables = struct {
     values: []const PropertyValue,
 };
 
-/// What a feature needs to know about its layer.
+/// Layer context passed to `Feature.initInLayer`.
 pub const LayerRef = struct {
     data: []const u8,
     key_table_size: usize,
@@ -41,7 +41,7 @@ pub const Feature = struct {
     geometry_type_value: GeomType = .UNKNOWN,
     has_id_value: bool = false,
 
-    /// Parse and validate a feature message of the layer `layer_data`.
+    /// Parse and validate a feature message belonging to `layer_data`.
     pub fn init(layer_data: []const u8, key_table_size: usize, value_table_size: usize, data: []const u8) !Feature {
         return initInLayer(.{
             .data = layer_data,
@@ -92,7 +92,7 @@ pub const Feature = struct {
                 },
                 mvt.Feature.geometry => if (key.wire_type == length_delimited) {
                     if (result.geometry_data != null) return error.DuplicateGeometryField;
-                    // As in vtzero, an empty geometry field counts as absent.
+                    // Treat an empty geometry field as missing, matching vtzero.
                     const geometry_data = try pbf.decodeLengthDelimitedAt(data, &pos);
                     if (geometry_data.len != 0) result.geometry_data = geometry_data;
                     continue;
@@ -171,10 +171,9 @@ pub const Feature = struct {
         };
     }
 
-    /// Return the next property. Needs the layer's tables, loaded before
-    /// getting this feature, or returns `error.TablesNotLoaded`. Without
-    /// tables, use `nextPropertyIndexes` with `Layer.key` and `Layer.value`,
-    /// which scan the layer.
+    /// Return the next property, or `error.TablesNotLoaded` if `Layer.loadTables`
+    /// was not called before obtaining this feature. For unindexed access, use
+    /// `nextPropertyIndexes` with `Layer.key` and `Layer.value`.
     pub fn nextProperty(self: *Feature) !?Property {
         _ = self.layer_data orelse return error.InvalidFeature;
         const tables = self.tables orelse return error.TablesNotLoaded;
@@ -199,8 +198,8 @@ fn countVarints(data: []const u8) usize {
     return count;
 }
 
-/// Find entry `index` of the key or value table (`tag`) in `layer_data`,
-/// scanning from `offset`, which must not be past the table's first entry.
+/// Scan `layer_data` from `offset` for entry `index` of the table with field `tag`.
+/// `offset` must not be past the table's first entry.
 pub fn tableEntry(layer_data: []const u8, offset: usize, tag: u32, index: u32) ![]const u8 {
     var reader = pbf.Reader{ .data = layer_data, .pos = offset };
     var current: u32 = 0;

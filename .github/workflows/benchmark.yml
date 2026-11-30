@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Clone mapbox/vtzero (test data + mvt-fixtures + protozero submodules)
+      - name: Clone mapbox/vtzero (test data + mvt-fixtures submodule)
         run: |
           git clone https://github.com/mapbox/vtzero.git vtzero
           git -C vtzero checkout "$MAPBOX_VTZERO_REV"
@@ -38,7 +38,7 @@ jobs:
             ${{ runner.os }}-zig-bench-
       - name: Run summary benchmarks
         run: zig build bench
-      - name: Run single-tile parse sub-step benchmarks
+      - name: Run single-tile Zig benchmarks
         run: zig build bench-single-tile
-      - name: Run C++ single-tile parse sub-step benchmarks
+      - name: Run single-tile C++ benchmarks
         run: zig build bench-single-tile-cpp

@@ -15,7 +15,7 @@ pub const PropertyMapper = struct {
     layer_builder: *LayerBuilder,
     key_map: []IndexValue,
     value_map: []IndexValue,
-    /// Views into the source layer's key table (same backing as `layer.collectKeyTable`).
+    /// Key slices pointing into the source layer data, allocated via `collectKeyTable`.
     keys_table: [][]const u8,
     /// Views into the source layer's value table.
     values_table: []property_value_mod.PropertyValue,

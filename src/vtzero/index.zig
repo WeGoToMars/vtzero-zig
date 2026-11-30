@@ -14,7 +14,7 @@ pub const PropertyValue = property_value_mod.PropertyValue;
 pub const PropertyValueType = types.PropertyValueType;
 
 /// Cache for mapping property keys to key table indexes.
-/// Mirrors the behavior tested in C++ `vtzero::key_index`.
+/// Matches C++ `vtzero::key_index`.
 pub const KeyIndex = struct {
     allocator: std.mem.Allocator,
     layer_builder: *LayerBuilder,
@@ -42,7 +42,7 @@ pub const KeyIndex = struct {
 };
 
 /// Cache for mapping encoded property values to value table indexes.
-/// Mirrors the behavior tested in C++ `vtzero::value_index_internal`.
+/// Matches C++ `vtzero::value_index_internal`.
 pub const ValueIndexInternal = struct {
     allocator: std.mem.Allocator,
     layer_builder: *LayerBuilder,

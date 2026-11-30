@@ -17,8 +17,8 @@ pub const PropertyValue = struct {
         return self.data != null;
     }
 
-    /// The value's type, read from the key of its first field. As in vtzero,
-    /// only the getter for that type reads and checks the value.
+    /// Read the value type from the first field key. Payload validation
+    /// happens in the type-specific getters, matching vtzero.
     pub fn @"type"(self: PropertyValue) !PropertyValueType {
         const data = self.data orelse return error.InvalidPropertyValue;
         if (data.len == 0) return error.MissingTagValue;
@@ -56,9 +56,9 @@ pub const PropertyValue = struct {
         return self.getValue(.bool_value);
     }
 
-    /// Decode the last occurrence of `expected` from the message. Fields with
-    /// any other tag or wire type are skipped, as in vtzero, so values that
-    /// carry extension fields (spec-allowed tags 8 and up) still decode.
+    /// Decode the last field matching `expected`. Other tags and wire types are
+    /// skipped (matching vtzero) so spec-allowed extension fields (tags >= 8)
+    /// do not break decoding.
     fn getValue(self: PropertyValue, comptime expected: PropertyValueType) !ValueType(expected) {
         const data = self.data orelse return error.InvalidPropertyValue;
         const tag: u32 = @backingInt(expected);
