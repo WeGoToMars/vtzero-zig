@@ -11,7 +11,7 @@ The API mirrors vtzero's, so its documentation mostly applies. The differences a
 
 ## Requirements
 
-- Zig 0.17
+- Zig 0.17.0 or later in the 0.17 series. CI tests 0.17.0 and 0.17.1.
 
 ## Features
 
@@ -156,3 +156,8 @@ Speedup over vtzero (median time on an Apple M5 Pro):
 | osm-qa-montevideo | 2.221x     | 2.358x       | 2.070x     |
 | sanfrancisco      | 1.959x     | 2.078x       | 1.942x     |
 | uruguay           | 1.871x     | 2.293x       | 1.400x     |
+
+## License
+
+vtzero-zig is distributed under the [MIT License](LICENSE). Portions derived
+from Mapbox's vtzero are covered by its [BSD 2-Clause License](LICENSE-MAPBOX).
