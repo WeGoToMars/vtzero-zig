@@ -16,13 +16,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Clone mapbox/vtzero (test data + mvt-fixtures submodule)
+      - name: Clone vtzero
         run: |
           git clone https://github.com/mapbox/vtzero.git vtzero
           git -C vtzero checkout "$MAPBOX_VTZERO_REV"
           git -C vtzero submodule update --init --recursive
           rm -rf vtzero/.git
-      - name: Clone mapbox/protozero (headers + test data)
+      - name: Clone protozero
         run: |
           git clone --depth 1 --branch "$PROTOZERO_REF" https://github.com/mapbox/protozero.git vtzero/third_party/protozero
       # Installs the minimum_zig_version from build.zig.zon.

@@ -14,6 +14,7 @@ env:
 
 jobs:
   test:
+    name: test (${{ matrix.zig }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -28,13 +29,13 @@ jobs:
             coverage: false
     steps:
       - uses: actions/checkout@v6
-      - name: Clone mapbox/vtzero (test data + mvt-fixtures submodule)
+      - name: Clone vtzero
         run: |
           git clone https://github.com/mapbox/vtzero.git vtzero
           git -C vtzero checkout "$MAPBOX_VTZERO_REV"
           git -C vtzero submodule update --init --recursive
           rm -rf vtzero/.git
-      - name: Clone mapbox/protozero (headers + test data)
+      - name: Clone protozero
         run: |
           git clone --depth 1 --branch "$PROTOZERO_REF" https://github.com/mapbox/protozero.git vtzero/third_party/protozero
       - uses: mlugg/setup-zig@v2
@@ -43,7 +44,7 @@ jobs:
           cache-key: ${{ matrix.zig }}
       - name: Check formatting
         run: zig fmt --check src test benchmark build.zig build.zig.zon
-      - name: Test installation from the source archive
+      - name: Test package install
         run: |
           package_dir="$(mktemp -d)"
           git archive --format=tar.gz --prefix=vtzero-zig/ HEAD > "$package_dir/vtzero-zig.tar.gz"
@@ -83,12 +84,12 @@ jobs:
         with:
           path: ~/kcov
           key: ${{ runner.os }}-kcov-${{ env.KCOV_REF }}
-      - name: Install kcov dependencies
+      - name: Install kcov deps
         if: matrix.coverage && steps.cache-kcov.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y binutils-dev build-essential cmake libssl-dev libcurl4-openssl-dev libelf-dev libstdc++-12-dev zlib1g-dev libdw-dev libiberty-dev
-      - name: Build kcov from source
+      - name: Build kcov
         if: matrix.coverage && steps.cache-kcov.outputs.cache-hit != 'true'
         run: |
           git clone --depth 1 --branch "$KCOV_REF" https://github.com/SimonKagstrom/kcov.git
@@ -99,19 +100,19 @@ jobs:
       - name: Add kcov to PATH
         if: matrix.coverage
         run: echo "$HOME/kcov/bin" >> "$GITHUB_PATH"
-      - name: Run all tests (Debug, with coverage)
+      - name: Run tests (Debug, coverage)
         if: matrix.coverage
         run: zig build coverage
-      - name: Run all tests (Debug)
+      - name: Run tests (Debug)
         if: ${{ !matrix.coverage }}
         run: zig build test
-      - name: Run all tests (ReleaseSafe)
+      - name: Run tests (ReleaseSafe)
         run: zig build test -Doptimize=ReleaseSafe
-      - name: Run all tests (32-bit x86)
+      - name: Run tests (32-bit x86)
         run: zig build test -Dtarget=x86-linux-musl
-      - name: Run the fuzz target on its corpus
+      - name: Run fuzz corpus
         run: zig build fuzz
-      - name: Upload coverage to Coveralls
+      - name: Upload coverage
         if: matrix.coverage
         uses: coverallsapp/github-action@v2
         with:
