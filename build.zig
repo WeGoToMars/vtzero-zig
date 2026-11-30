@@ -42,7 +42,7 @@ pub fn build(b: *std.Build) void {
     });
     fuzz_mod.addImport("vtzero", mod);
     const fuzz_tests = b.addTest(.{ .name = "fuzz", .root_module = fuzz_mod });
-    const fuzz_step = b.step("fuzz", "Run the fuzz target on its corpus (add --fuzz to fuzz it)");
+    const fuzz_step = b.step("fuzz", "Run fuzz target on corpus (pass --fuzz to fuzz)");
     fuzz_step.dependOn(&b.addRunArtifact(fuzz_tests).step);
 
     const run_kcov = b.addSystemCommand(&.{"kcov"});

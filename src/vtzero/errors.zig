@@ -12,11 +12,11 @@ pub const FormatError = error{
     UnexpectedEof,
     /// A varint is longer than 10 bytes.
     VarintOverflow,
-    /// Wire type 3, 4, 6 or 7.
+    /// Wire type 3, 4, 6, or 7.
     UnsupportedWireType,
     InvalidWireType,
     TrailingData,
-    /// A varint is too large for the field it is stored in.
+    /// Varint exceeds the range of its target integer type (e.g., u32).
     IntegerOverflow,
     InvalidLayerField,
     UnknownLayerField,
@@ -30,7 +30,7 @@ pub const FormatError = error{
     MissingTagValue,
 };
 
-/// A geometry is malformed while decoding, or would be while building
+/// Malformed geometry encountered while decoding or building
 /// (C++ `geometry_exception`).
 pub const GeometryError = error{
     UnknownGeometryType,
@@ -66,7 +66,7 @@ pub const VersionError = error{UnknownVectorTileVersion};
 /// (C++ `out_of_range_exception`).
 pub const OutOfRangeError = error{IndexOutOfRange};
 
-/// The API was used in a way vtzero only guards with assertions.
+/// API misuse that vtzero only checks with assertions.
 pub const UsageError = error{
     /// Method called on a default-constructed (invalid) object.
     InvalidLayer,
@@ -85,8 +85,8 @@ pub const UsageError = error{
     TooManyTableEntries,
     /// The feature's layer has no tables loaded; see `Layer.loadTables`.
     TablesNotLoaded,
-    /// `TileBuilder.serializeBounded` or a `vtzero.output` helper was given
-    /// too small a buffer.
+    /// Output buffer is too small for `TileBuilder.serializeBounded` or a
+    /// `vtzero.output` helper.
     BufferTooSmall,
 };
 

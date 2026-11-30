@@ -1,6 +1,5 @@
-//! Every public function returns a subset of `vtzero.Error`, so callers can
-//! switch on the documented error sets. The geometry decoders also pass on
-//! the errors of the handler's callbacks, so they aren't checked here.
+//! Verify that every public function returns a subset of `vtzero.Error`.
+//! Geometry decoders also propagate handler errors and are excluded here.
 
 const std = @import("std");
 const vtzero = @import("vtzero");

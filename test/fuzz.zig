@@ -5,7 +5,7 @@ const std = @import("std");
 const vtzero = @import("vtzero");
 const testlib = @import("include/test.zig");
 
-/// Large enough for the test tile. Static, so it doesn't need a big stack.
+/// Static scratch buffer for fuzz inputs (sized for the seed tile and mutations).
 var tile_buf: [512 * 1024]u8 = undefined;
 
 fn decodeOne(_: void, smith: *std.testing.Smith) anyerror!void {

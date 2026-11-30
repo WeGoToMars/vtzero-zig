@@ -96,7 +96,7 @@ pub const Geometry = struct {
     }
 };
 
-/// Wrapper around index values used for key/value table lookups.
+/// Optional index into a layer's key or value table.
 pub const IndexValue = struct {
     value_data: ?u32 = null,
 
@@ -113,7 +113,7 @@ pub const IndexValue = struct {
     }
 };
 
-/// Pair of key and value indexes for one feature property entry.
+/// Key and value table indexes for a single property.
 pub const IndexValuePair = struct {
     key_index: IndexValue = .{},
     value_index: IndexValue = .{},

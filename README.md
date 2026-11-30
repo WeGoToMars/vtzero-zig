@@ -11,12 +11,12 @@ The API mirrors vtzero's, so its documentation mostly applies. The differences a
 
 ## Requirements
 
-- Zig 0.17.0 or later in the 0.17 series. CI tests 0.17.0 and 0.17.1.
+- Zig 0.17.x
 
 ## Features
 
-- Everything vtzero 1.2.0 does: reading tiles, layers, features, properties and geometries, and building tiles, including copying from existing tiles
-- vtzero's test suite, ported from Catch2, plus regression, robustness and fuzz tests
+- Full parity with vtzero 1.2.0: reading tiles, layers, features, properties, and geometries; building tiles; and copying features or layers from existing tiles
+- vtzero's test suite, ported from Catch2, plus regression, robustness, and fuzz tests
 - Faster than vtzero; see [benchmarks](#performance-benchmarks)
 
 ## Using the library
@@ -38,13 +38,38 @@ pub fn build(b: *std.Build) !void {
 }
 ```
 
+## Performance benchmarks
+
+`zig build bench` compares this library with vtzero; the code is in [benchmark](benchmark/). It needs the checkouts from [Testing](#testing).
+
+It runs three modes on the real-world tilesets of [mvt-fixtures](https://github.com/mapbox/mvt-fixtures) and checks that both implementations compute the same checksum:
+
+- **parse-only**: iterate every layer and feature, reading feature ids, types, and property counts.
+- **parse+decode**: the same, plus decoding every geometry.
+- **properties**: read the key and value type of every property, building each layer's tables once.
+
+The Zig library is built in ReleaseFast and C++ vtzero with `-O3 -DNDEBUG`, both using the Zig toolchain targeting the native CPU.
+
+Speedup over vtzero (median time on an Apple M5 Pro):
+
+| Folder            | parse-only | parse+decode | properties |
+|:------------------|:-----------|:-------------|:-----------|
+| bangkok           | 1.961x     | 1.709x       | 1.886x     |
+| chicago           | 1.828x     | 1.758x       | 1.818x     |
+| nepal             | 1.813x     | 1.822x       | 2.028x     |
+| norway            | 1.851x     | 1.944x       | 1.715x     |
+| osm-qa-astana     | 1.880x     | 2.133x       | 2.008x     |
+| osm-qa-montevideo | 2.221x     | 2.358x       | 2.070x     |
+| sanfrancisco      | 1.959x     | 2.078x       | 1.942x     |
+| uruguay           | 1.871x     | 2.293x       | 1.400x     |
+
 ### Reading a tile
 
 ```zig
 const std = @import("std");
 const vtzero = @import("vtzero");
 
-/// Geometry handler: one callback per decoded part. Unused callbacks are left out.
+// Geometry handler: implement only the callbacks you need.
 const PointCounter = struct {
     count: usize = 0,
 
@@ -104,10 +129,16 @@ fn writeTile(allocator: std.mem.Allocator) ![]u8 {
 
 ## Differences from vtzero
 
-- **Errors.** Exceptions are Zig errors, grouped like vtzero's in `vtzero.FormatError`, `GeometryError`, `TypeError`, `VersionError` and `OutOfRangeError`. `vtzero.UsageError` covers misuse that vtzero only asserts against, such as using a feature builder after `commit`. Every public function returns a subset of `vtzero.Error`; the geometry decoders also pass on your handler's errors.
-- **Key and value tables.** vtzero builds a layer's key and value tables on the first property lookup. Here you call `Layer.loadTables` before reading properties and `Layer.freeTables` when done. Without tables, `Feature.nextProperty`, `copyProperties` and `LayerBuilder.addFeature` return `error.TablesNotLoaded`: scanning the layer for every property is quadratic, 3–330× slower than vtzero on the benchmark tiles. For a few lookups without allocating, use `Feature.nextPropertyIndexes` with `Layer.key` and `Layer.value`; to copy properties without tables, use `copyPropertiesMapped`. Copies of a layer share its tables, so free them once, after the last copy is done. Loaded tables are read-only, so threads can share them, but each thread must iterate its own copy of a layer or feature.
+- **Errors.** Exceptions are Zig errors, grouped like vtzero's in `vtzero.FormatError`, `GeometryError`, `TypeError`, `VersionError`, and `OutOfRangeError`. `vtzero.UsageError` covers misuse that vtzero only asserts against, such as using a feature builder after `commit`. Every public function returns a subset of `vtzero.Error`; the geometry decoders also pass on your handler's errors.
+- **Key and value tables.** C++ vtzero builds a layer's key and value tables lazily on the first property lookup. Because `Layer` stores no allocator, you load and free them explicitly: call `Layer.loadTables(allocator)` before using `Feature.nextProperty`, `copyProperties`, or `LayerBuilder.addFeature` (otherwise they return `error.TablesNotLoaded`), and call `Layer.freeTables(allocator)` when finished.
+  - Without loaded tables, you can still read properties using `Feature.nextPropertyIndexes` with `Layer.key` and `Layer.value` (each lookup scans the layer), or copy properties between layers using `PropertyMapper` and `copyPropertiesMapped`.
+  - Copying a `Layer` shares its loaded tables, so call `freeTables` once after all copies finish.
+  - Loaded tables are read-only and safe to share across threads, provided each thread iterates its own `Layer` or `Feature` copy.
 - **Memory.** The builders take an allocator once, in `TileBuilder.init`, and free everything in `deinit`. Feature builders need `deinit` too (it rolls back an uncommitted feature, like the C++ destructor). Layers added with `addExistingLayer` and geometries passed to `GeometryFeatureBuilder.setGeometry` are borrowed until the tile is serialized or the feature committed.
-- **Property values.** `addProperty` takes strings, bools, integers, floats, `vtzero.PropertyValue`, `vtzero.EncodedPropertyValue` or a `vtzero.IndexValue`. Unsupported types are compile errors. As in C++, an integer literal becomes an `int_value` (a `uint_value` if it only fits that), and `f32` and `f64` become `float_value` and `double_value`.
+- **Property values.** `addProperty` accepts strings (`[]const u8`), `bool`, integers (up to 64 bits), `f32`, `f64`, integer/float literals, `vtzero.PropertyValue`, `vtzero.EncodedPropertyValue`, or `vtzero.IndexValue`. Unsupported types are compile errors.
+  - Signed integers map to `int_value` and unsigned integers to `uint_value`. Integer literals default to `int_value`, falling back to `uint_value` above `maxInt(i64)`.
+  - `f32` maps to `float_value`; `f64` and float literals map to `double_value`.
+  - Because `sint_value` (ZigZag-encoded) cannot be inferred from a Zig integer type, encode it with `EncodedPropertyValue.fromSInt` or `vtzero.index.ValueIndexSInt`.
 
 ## Testing
 
@@ -125,37 +156,12 @@ protozero provides test data for the protobuf tests and headers for the C++ benc
 Then:
 
 ```sh
-zig build test                        # unit, regression and robustness tests
-zig build test -Doptimize=ReleaseSafe # the same with optimizations
-zig build fuzz                        # run the fuzz target on its corpus
-zig build fuzz --fuzz                 # fuzz it
+zig build test                        # unit, regression, and robustness tests
+zig build test -Doptimize=ReleaseSafe # the same in ReleaseSafe
+zig build fuzz                        # run the fuzz target on its seed corpus
+zig build fuzz --fuzz                 # run interactive fuzzing
 zig build coverage                    # tests under kcov (Linux)
 ```
-
-## Performance benchmarks
-
-`zig build bench` compares this library with vtzero; the code is in [benchmark](/benchmark/). It needs the checkouts from [Testing](#testing).
-
-It runs three modes on the real-world tilesets of [mvt-fixtures](https://github.com/mapbox/mvt-fixtures) and checks that both implementations compute the same checksum:
-
-- **parse-only**: iterate every layer and feature, reading feature ids, types and property counts.
-- **parse+decode**: the same, plus decoding every geometry.
-- **properties**: read the key and value type of every property, building each layer's tables once.
-
-The Zig library is built in ReleaseFast and C++ vtzero with `-O3 -DNDEBUG`, both using the Zig toolchain targeting the native CPU.
-
-Speedup over vtzero (median time on an Apple M5 Pro):
-
-| Folder            | parse-only | parse+decode | properties |
-|:------------------|:-----------|:-------------|:-----------|
-| bangkok           | 1.961x     | 1.709x       | 1.886x     |
-| chicago           | 1.828x     | 1.758x       | 1.818x     |
-| nepal             | 1.813x     | 1.822x       | 2.028x     |
-| norway            | 1.851x     | 1.944x       | 1.715x     |
-| osm-qa-astana     | 1.880x     | 2.133x       | 2.008x     |
-| osm-qa-montevideo | 2.221x     | 2.358x       | 2.070x     |
-| sanfrancisco      | 1.959x     | 2.078x       | 1.942x     |
-| uruguay           | 1.871x     | 2.293x       | 1.400x     |
 
 ## License
 

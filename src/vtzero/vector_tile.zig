@@ -70,7 +70,7 @@ pub const VectorTile = struct {
     }
 };
 
-/// Fast heuristic: vector tiles always begin with tag 3 (0x1a).
+/// Fast check: returns true if data starts with a `Tile.layers` field tag (0x1a).
 pub fn isVectorTile(data: []const u8) bool {
     return data.len > 0 and data[0] == 0x1a;
 }

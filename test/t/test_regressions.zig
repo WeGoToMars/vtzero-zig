@@ -96,7 +96,7 @@ test "known feature field with an unexpected wire type is skipped" {
     try std.testing.expect(!feature.hasId());
 }
 
-test "empty geometry field counts as missing" {
+test "empty geometry field is treated as missing" {
     const data = [_]u8{ 0x22, 0x00 };
     try std.testing.expectError(error.MissingGeometryField, vtzero.Feature.init(&.{}, 0, 0, &data));
 }
@@ -114,7 +114,7 @@ test "getFeatureById finds an id stored after the geometry" {
 // --- Reading properties ---
 
 /// One layer of `n` point features, each with properties "name" (unique),
-/// "kind" (one of 4) and "rank" (an int).
+/// "kind" (one of 4), and "rank" (an int).
 fn buildPropertyTile(allocator: std.mem.Allocator, n: usize) ![]u8 {
     var tile = vtzero.TileBuilder.init(allocator);
     defer tile.deinit();
@@ -192,7 +192,7 @@ test "reading or copying properties without loaded tables is an error" {
     // The allocation-free path still works.
     try std.testing.expectEqualStrings("name", try layer.key((try feature.nextPropertyIndexes()).?.key().value()));
 
-    // The failed copies left nothing behind, so the empty layer is dropped.
+    // Failed copies leave the layer empty, so serialization omits it.
     const out = try dst.serialize(allocator);
     defer allocator.free(out);
     try std.testing.expectEqual(@as(usize, 0), try vtzero.VectorTile.init(out).countLayers());
@@ -443,7 +443,7 @@ test "coordinate deltas outside the i32 range are rejected" {
         // -2^31 and other decoders would read as a different point.
         try std.testing.expectError(error.CoordinateDeltaTooLarge, fb.setPoint(.{ .x = max, .y = 0 }));
         try std.testing.expectError(error.CoordinateDeltaTooLarge, fb.setPoint(.{ .x = 0, .y = max }));
-        // The rejected points didn't move the cursor or use up the linestring.
+        // Rejected points did not move the cursor or consume a point slot.
         try fb.setPoint(.{ .x = 0, .y = 0 });
         try fb.commit();
     }
@@ -473,7 +473,7 @@ test "coordinate deltas outside the i32 range are rejected" {
     try std.testing.expectEqualSlices(Point, &.{ .{ .x = max, .y = min }, .{ .x = -1, .y = -1 }, .{ .x = 0, .y = 0 } }, &c.points);
 }
 
-test "a rejected point does not use up the geometry" {
+test "a rejected point does not consume a geometry slot" {
     const allocator = std.testing.allocator;
     var tile = vtzero.TileBuilder.init(allocator);
     defer tile.deinit();
@@ -597,7 +597,7 @@ test "serializeBounded reports a buffer that is too small" {
     try std.testing.expectError(error.BufferTooSmall, tile.serializeBounded(buf[0 .. n - 1]));
 }
 
-test "generic value indexes for uint, float and double" {
+test "generic value indexes for uint, float, and double" {
     const allocator = std.testing.allocator;
     var tile = vtzero.TileBuilder.init(allocator);
     defer tile.deinit();
@@ -622,7 +622,7 @@ test "generic value indexes for uint, float and double" {
 
 // --- Fast paths ---
 
-test "property value type reads only the key, the getter checks the value" {
+test "PropertyValue.type reads only the key; getters validate the value" {
     // string_value (tag 1, length-delimited) whose length runs past the end.
     const truncated = vtzero.PropertyValue.init(&.{ 0x0a, 0x05, 'a' });
     try std.testing.expectEqual(vtzero.PropertyValueType.string_value, try truncated.type());

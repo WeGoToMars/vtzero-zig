@@ -105,7 +105,7 @@ pub const Layer = struct {
         return self.value_table_size_value;
     }
 
-    /// Materialize the key table into caller-owned memory.
+    /// Allocate and populate a slice of all layer keys.
     pub fn collectKeyTable(self: Layer, allocator: std.mem.Allocator) ![][]const u8 {
         const data = self.data orelse return error.InvalidLayer;
         const keys = try allocator.alloc([]const u8, self.key_table_size_value);
@@ -116,7 +116,7 @@ pub const Layer = struct {
         return keys;
     }
 
-    /// Materialize the value table into caller-owned memory.
+    /// Allocate and populate a slice of all layer values.
     pub fn collectValueTable(self: Layer, allocator: std.mem.Allocator) ![]PropertyValue {
         const data = self.data orelse return error.InvalidLayer;
         const values = try allocator.alloc(PropertyValue, self.value_table_size_value);
@@ -127,20 +127,19 @@ pub const Layer = struct {
         return values;
     }
 
-    /// Build the key and value tables. `Feature.nextProperty`,
-    /// `copyProperties` and `LayerBuilder.addFeature` need them, and they
-    /// make `key` and `value` constant-time.
+    /// Build the layer's key and value tables for constant-time lookups.
+    /// Required by `Feature.nextProperty`, `copyProperties`, and
+    /// `LayerBuilder.addFeature`.
     ///
-    /// Copies of the layer made afterwards, and their features, share the
-    /// tables: free them once with `freeTables`, using the same allocator,
-    /// after the last use.
+    /// Copies of this `Layer` (and features read from them) share the loaded
+    /// tables. Call `freeTables` once with the same allocator after all copies
+    /// are done.
     ///
-    /// The tables are read-only, so threads can share them. Iteration state
-    /// lives in each `Layer` and `Feature` value, so each thread iterates its
-    /// own copy.
+    /// Loaded tables are read-only and can be shared across threads; each
+    /// thread must iterate its own `Layer` or `Feature` copy.
     pub fn loadTables(self: *Layer, allocator: std.mem.Allocator) !void {
         if (self.tables != null) return;
-        // Features hold a pointer to the tables, which keeps them small.
+        // Features hold a pointer to the tables rather than copying them, keeping Feature small.
         const tables = try allocator.create(LayerTables);
         errdefer allocator.destroy(tables);
         const keys = try self.collectKeyTable(allocator);
@@ -196,8 +195,8 @@ pub const Layer = struct {
         self.feature_reader = pbf.Reader.init(self.data orelse &.{});
     }
 
-    /// Find a feature by id (linear scan). Like vtzero, the first `id` field
-    /// of each feature is compared, wherever it is in the feature.
+    /// Find a feature by id (linear scan). Like vtzero, compare the first `id`
+    /// field of each feature, regardless of field order.
     pub fn getFeatureById(self: *const Layer, id: u64) !?Feature {
         const data = self.data orelse return error.InvalidLayer;
         var reader = pbf.Reader.init(data);

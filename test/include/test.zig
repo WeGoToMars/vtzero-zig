@@ -147,8 +147,8 @@ fn readValue(v: vtzero.PropertyValue) !void {
     }
 }
 
-/// Read every part of a tile and copy its features into a new tile. Used on
-/// malformed input, which must give an error, never a crash.
+/// Decode every part of a tile and re-serialize its features. Malformed input
+/// must return an error rather than crash.
 pub fn decodeAll(allocator: std.mem.Allocator, data: []const u8) !void {
     var tile = vtzero.VectorTile.init(data);
     _ = try tile.countLayers();

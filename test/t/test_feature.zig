@@ -11,7 +11,7 @@ fn protobufFieldKeyByte(tag: u32, wire: pbf.WireType) u8 {
     return @truncate(k);
 }
 
-/// Protobuf field number not defined on MVT `Feature`, used for forward-compat skip tests.
+/// Protobuf field number not defined on MVT `Feature`, used for forward-compatibility skip tests.
 const feature_unknown_field_tag: u32 = 5;
 
 /// Minimal layer blob: version, name, one key, one value (passes `Layer.init`).
@@ -150,8 +150,8 @@ test "[pzero] skip() skips the right amount of bytes" {
         @memcpy(buf[0..raw_data.len], raw_data);
         @memcpy(buf[raw_data.len..], &min_feature_geom);
 
-        // Protozero tests use tag 1. We change it to feature_unknown_field_tag (5)
-        // so it invokes skipFieldValue() instead of parsing as a valid varint id.
+        // Protozero tests use tag 1. Change it to feature_unknown_field_tag (5)
+        // so it invokes skipFieldValueAt instead of parsing as a valid varint id.
         buf[0] = (buf[0] & 7) | @as(u8, @intCast(feature_unknown_field_tag << 3));
 
         const f = try vtzero.Feature.init(&.{}, 0, 0, buf);

@@ -96,7 +96,7 @@ pub fn addSteps(b: *std.Build, target: std.Build.ResolvedTarget) void {
     run_zig.addArg("--cpp-bench");
     run_zig.addArtifactArg(bench_cpp_exe);
 
-    const bench_step = b.step("bench", "Install + run Zig and C++ MVT parse benchmarks");
+    const bench_step = b.step("bench", "Install and run Zig and C++ MVT parse benchmarks");
     bench_step.dependOn(&install_bench_worker.step);
     bench_step.dependOn(&install_bench_single_tile_steps.step);
     bench_step.dependOn(&install_bench_harness.step);
