@@ -15,5 +15,7 @@
         // build.zig imports benchmark/build_bench.zig, so it must be in the package.
         "benchmark",
         "README.md",
+        "LICENSE",
+        "LICENSE-MAPBOX",
     },
 }

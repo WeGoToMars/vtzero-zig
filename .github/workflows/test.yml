@@ -15,6 +15,17 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - zig: minimum
+            # An empty version reads minimum_zig_version from build.zig.zon.
+            version: ""
+            coverage: true
+          - zig: "0.17.1"
+            version: "0.17.1"
+            coverage: false
     steps:
       - uses: actions/checkout@v6
       - name: Clone mapbox/vtzero (test data + mvt-fixtures submodule)
@@ -26,42 +37,74 @@ jobs:
       - name: Clone mapbox/protozero (headers + test data)
         run: |
           git clone --depth 1 --branch "$PROTOZERO_REF" https://github.com/mapbox/protozero.git vtzero/third_party/protozero
-      # Installs the minimum_zig_version from build.zig.zon.
       - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ matrix.version }}
+          cache-key: ${{ matrix.zig }}
       - name: Check formatting
-        run: zig fmt --check src test benchmark build.zig
+        run: zig fmt --check src test benchmark build.zig build.zig.zon
+      - name: Test installation from the source archive
+        run: |
+          package_dir="$(mktemp -d)"
+          git archive --format=tar.gz --prefix=vtzero-zig/ HEAD > "$package_dir/vtzero-zig.tar.gz"
+          cd "$package_dir"
+          zig init --minimal
+          zig fetch --save=vtzero ./vtzero-zig.tar.gz
+          cmp "$GITHUB_WORKSPACE/LICENSE" zig-pkg/vtzero-*/LICENSE
+          cmp "$GITHUB_WORKSPACE/LICENSE-MAPBOX" zig-pkg/vtzero-*/LICENSE-MAPBOX
+          cat > build.zig <<'ZIG'
+          const std = @import("std");
+
+          pub fn build(b: *std.Build) void {
+              const vtzero = b.dependency("vtzero", .{});
+              const root = b.createModule(.{
+                  .root_source_file = b.path("smoke.zig"),
+                  .target = b.graph.host,
+              });
+              root.addImport("vtzero", vtzero.module("vtzero"));
+              const tests = b.addTest(.{ .root_module = root });
+              b.default_step.dependOn(&b.addRunArtifact(tests).step);
+          }
+          ZIG
+          cat > smoke.zig <<'ZIG'
+          const std = @import("std");
+          const vtzero = @import("vtzero");
+
+          test "read an empty tile from the installed package" {
+              var tile = vtzero.VectorTile.init(&.{});
+              try std.testing.expect((try tile.nextLayer()) == null);
+          }
+          ZIG
+          zig build --summary all
       - name: Cache kcov
+        if: matrix.coverage
         id: cache-kcov
         uses: actions/cache@v5
         with:
           path: ~/kcov
           key: ${{ runner.os }}-kcov-${{ env.KCOV_REF }}
       - name: Install kcov dependencies
-        if: steps.cache-kcov.outputs.cache-hit != 'true'
+        if: matrix.coverage && steps.cache-kcov.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y binutils-dev build-essential cmake libssl-dev libcurl4-openssl-dev libelf-dev libstdc++-12-dev zlib1g-dev libdw-dev libiberty-dev
       - name: Build kcov from source
-        if: steps.cache-kcov.outputs.cache-hit != 'true'
+        if: matrix.coverage && steps.cache-kcov.outputs.cache-hit != 'true'
         run: |
           git clone --depth 1 --branch "$KCOV_REF" https://github.com/SimonKagstrom/kcov.git
           cd kcov && mkdir build && cd build
-          cmake -DCMAKE_INSTALL_PREFIX=$HOME/kcov ..
-          make -j$(nproc)
+          cmake -DCMAKE_INSTALL_PREFIX="$HOME/kcov" ..
+          make -j"$(nproc)"
           make install
       - name: Add kcov to PATH
-        run: echo "$HOME/kcov/bin" >> $GITHUB_PATH
-      - name: Cache Zig
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cache/zig
-            .zig-cache
-          key: ${{ runner.os }}-zig-${{ hashFiles('build.zig.zon', 'build.zig', 'src/**/*.zig', 'test/**/*.zig', 'benchmark/**/*.zig') }}
-          restore-keys: |
-            ${{ runner.os }}-zig-
+        if: matrix.coverage
+        run: echo "$HOME/kcov/bin" >> "$GITHUB_PATH"
       - name: Run all tests (Debug, with coverage)
+        if: matrix.coverage
         run: zig build coverage
+      - name: Run all tests (Debug)
+        if: ${{ !matrix.coverage }}
+        run: zig build test
       - name: Run all tests (ReleaseSafe)
         run: zig build test -Doptimize=ReleaseSafe
       - name: Run all tests (32-bit x86)
@@ -69,6 +112,7 @@ jobs:
       - name: Run the fuzz target on its corpus
         run: zig build fuzz
       - name: Upload coverage to Coveralls
+        if: matrix.coverage
         uses: coverallsapp/github-action@v2
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
