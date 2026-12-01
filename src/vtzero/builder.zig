@@ -173,8 +173,9 @@ const PendingGeometry = union(enum) {
 /// Lifecycle of a feature builder.
 const FeatureLifecycle = enum { building, committed, rolled_back };
 
-/// State and logic shared by all feature builders. Nothing is written to
-/// the layer before `commit`, so `rollback` only has to drop this state.
+/// `addProperty()` stores new keys and values in the layer's shared tables
+/// immediately. `commit()` writes the feature with indexes into those tables.
+/// `rollback()` discards the feature and leaves the table entries in place.
 const FeatureBuilderCommon = struct {
     layer: *LayerBuilderImpl,
     feature_type: GeomType,
