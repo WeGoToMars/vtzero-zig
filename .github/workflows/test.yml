@@ -120,4 +120,3 @@ jobs:
           file: kcov-out/test/cobertura.xml
           format: cobertura
           base-path: ./
-          fail-on-error: false
