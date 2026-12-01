@@ -50,7 +50,7 @@ pub const GeometryError = error{
     ZeroLengthSegment,
     UnclosedRing,
     InvalidGeometryCount,
-    /// Consecutive points are too far apart: deltas must fit in i32.
+    /// A coordinate delta exceeds 2^31 - 1 in magnitude.
     CoordinateDeltaTooLarge,
     /// `GeometryFeatureBuilder.setGeometry` got an empty geometry.
     EmptyGeometry,

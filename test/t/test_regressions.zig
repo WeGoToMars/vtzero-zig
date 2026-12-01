@@ -424,9 +424,8 @@ test "point builder rejects a second addPoint or addPoints" {
     try std.testing.expectError(error.InvalidBuilderState, fb2.addPoint(.{ .x = 5, .y = 5 }));
 }
 
-test "coordinate deltas outside the i32 range are rejected" {
+test "coordinate deltas outside the MVT parameter range are rejected" {
     const allocator = std.testing.allocator;
-    const min = std.math.minInt(i32);
     const max = std.math.maxInt(i32);
 
     var tile = vtzero.TileBuilder.init(allocator);
@@ -436,8 +435,7 @@ test "coordinate deltas outside the i32 range are rejected" {
         var fb = vtzero.LinestringFeatureBuilder.init(&lb);
         defer fb.deinit();
         try fb.addLinestring(3);
-        // Deltas of exactly maxInt and minInt are fine.
-        try fb.setPoint(.{ .x = max, .y = min });
+        try fb.setPoint(.{ .x = max - 1, .y = -max });
         try fb.setPoint(.{ .x = -1, .y = -1 });
         // -1 to maxInt is 2^31, which a wrapping encoder would write as
         // -2^31 and other decoders would read as a different point.
@@ -451,9 +449,10 @@ test "coordinate deltas outside the i32 range are rejected" {
         var fb = vtzero.PointFeatureBuilder.init(&lb);
         defer fb.deinit();
         try fb.addPoints(2);
-        try fb.setPoint(.{ .x = min, .y = 0 });
-        try std.testing.expectError(error.CoordinateDeltaTooLarge, fb.setPoint(.{ .x = 0, .y = 0 }));
-        try fb.setPoint(.{ .x = -1, .y = 0 });
+        try fb.setPoint(.{ .x = max, .y = 0 });
+        try std.testing.expectError(error.CoordinateDeltaTooLarge, fb.setPoint(.{ .x = -2, .y = 0 }));
+        try std.testing.expectError(error.CoordinateDeltaTooLarge, fb.setPoint(.{ .x = -1, .y = 0 }));
+        try fb.setPoint(.{ .x = 0, .y = 0 });
         try fb.commit();
     }
     const out = try tile.serialize(allocator);
@@ -470,7 +469,7 @@ test "coordinate deltas outside the i32 range are rejected" {
     var layer = (try firstLayer(out));
     var c = Collect{};
     try vtzero.decodeLinestringGeometry((try layer.nextFeature()).?.geometry(), &c);
-    try std.testing.expectEqualSlices(Point, &.{ .{ .x = max, .y = min }, .{ .x = -1, .y = -1 }, .{ .x = 0, .y = 0 } }, &c.points);
+    try std.testing.expectEqualSlices(Point, &.{ .{ .x = max - 1, .y = -max }, .{ .x = -1, .y = -1 }, .{ .x = 0, .y = 0 } }, &c.points);
 }
 
 test "a rejected point does not consume a geometry slot" {

@@ -260,10 +260,11 @@ const FeatureBuilderCommon = struct {
         self.cursor = point;
     }
 
-    /// Deltas must fit in i32 (spec 4.3.2). A wrapped delta would decode to
-    /// a different point in decoders that don't wrap.
+    /// MVT 4.3.2 limits the magnitude of a coordinate delta to 2^31 - 1.
     fn coordinateDelta(from: i32, to: i32) !i32 {
-        return std.math.cast(i32, @as(i64, to) - from) orelse error.CoordinateDeltaTooLarge;
+        const delta = @as(i64, to) - from;
+        if (@abs(delta) > std.math.maxInt(i32)) return error.CoordinateDeltaTooLarge;
+        return @intCast(delta);
     }
 
     /// Check that a geometry part (multipoint, linestring, or ring) of
