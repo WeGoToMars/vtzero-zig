@@ -120,6 +120,18 @@ const min_feature_geom = [_]u8{
     0x00,
 };
 
+test "loaded tables determine feature property index bounds" {
+    const tables: vtzero.LayerTables = .{ .keys = &.{"name"}, .values = &.{} };
+    const feature = try vtzero.Feature.initInLayer(.{
+        .data = &.{},
+        .key_table_size = 0,
+        .value_table_size = 1,
+        .tables = &tables,
+    }, &min_feature_geom);
+    try std.testing.expectEqual(tables.keys.len, feature.key_table_size);
+    try std.testing.expectEqual(tables.values.len, feature.value_table_size);
+}
+
 test "[pzero] skip() skips the right amount of bytes" {
     var alloc = std.testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();

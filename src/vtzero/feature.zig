@@ -54,8 +54,8 @@ pub const Feature = struct {
     pub fn initInLayer(layer: LayerRef, data: []const u8) !Feature {
         var result = Feature{
             .layer_data = layer.data,
-            .key_table_size = layer.key_table_size,
-            .value_table_size = layer.value_table_size,
+            .key_table_size = if (layer.tables) |t| t.keys.len else layer.key_table_size,
+            .value_table_size = if (layer.tables) |t| t.values.len else layer.value_table_size,
             .tables = layer.tables,
         };
         var properties_seen = false;
